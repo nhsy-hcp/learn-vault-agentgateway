@@ -55,7 +55,8 @@ dynamic credential fetched the same way. A third agent calls Claude Haiku throug
 | `task down` | Stops the cluster, keeping its data; afterwards run `task cluster:up` and `task unseal:vault` |
 | `task lint` | Runs every pre-commit hook plus a full-history gitleaks scan |
 | `task test` | Runs the server and client unit tests (no cluster) |
-| `task test:e2e` | Runs the 33 e2e scenarios on the running lab (the live Haiku call is skipped without a key) |
+| `task test:e2e` | Runs the 34 e2e scenarios on the running lab (the live Haiku call is skipped without a key) |
+| `task config:dump` | Shows the proxy's live xDS config (`-- routes`, `policies`, `backends`, `all` or a jq filter) |
 | `task config:anthropic` / `task llm` | Copy `ANTHROPIC_API_KEY` into the gateway's Secret; ask Haiku from the `llm-agent` pod |
 | `task ui` / `task ui:password` | Open the admin UI (localhost:15000) and copy its password; set or generate the login in `.env` |
 | `task test:all` | Unit tests, `verify` and `test:e2e` |

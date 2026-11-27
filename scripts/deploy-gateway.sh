@@ -1,7 +1,8 @@
 #!/bin/bash
 # Apply the Gateway, its JWT and access-log policies, then the MCP backend, route and backend
-# policy and the Anthropic LLM route (k8s/llm), and wait for the proxy and policy status. Vault must be unsealed and config:oidc done
-# first: the controller fetches Vault's JWKS when the JWT policy is applied. Safe to re-run.
+# policy and the Anthropic LLM route (k8s/llm), and wait for the proxy and policy status. Vault must be
+# unsealed and config:oidc done first: the controller fetches Vault's JWKS when the JWT policy is
+# applied. Safe to re-run.
 #
 # Usage: scripts/deploy-gateway.sh
 set -euo pipefail
@@ -16,13 +17,14 @@ kubectl get deploy/mcp-server -n mcp >/dev/null 2>&1 \
 # The UI basic-auth Secret must exist before its policy is applied
 kubectl create namespace "${GW_NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 scripts/ui-password.sh
+# Before any route: a malformed ANTHROPIC_API_KEY stops here, not halfway through the apply
+scripts/anthropic-secret.sh
 kubectl apply -f k8s/gateway/
 # Earlier lab revisions proxied the admin server through a Gateway API route; remove those objects
 kubectl delete agentgatewaypolicy/agentgateway-ui httproute/agentgateway-ui \
   agentgatewaybackend/agentgateway-admin -n "${GW_NS}" --ignore-not-found >/dev/null
 kubectl apply -f k8s/mcp-server/backend.yaml -f k8s/mcp-server/route.yaml \
   -f k8s/mcp-server/policy-backend.yaml
-scripts/anthropic-secret.sh
 kubectl apply -f k8s/llm/
 
 kubectl wait --for=condition=Programmed gateway/agentgateway-proxy -n "${GW_NS}" --timeout=3m

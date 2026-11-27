@@ -1,8 +1,9 @@
 #!/bin/bash
 # Copy ANTHROPIC_API_KEY (from .env) into the Secret agentgateway-system/anthropic-api-key, which the
 # anthropic-backend policy reads (k8s/llm/policy.yaml). Only the gateway sees it; agent pods never do.
-# The key is sent on stdin, never as an argument. Without a key the Secret is left as it is (the LLM
-# route still deploys; live calls then fail upstream). Safe to re-run; re-run after changing the key.
+# The key is sent on stdin, never as an argument. Without a key the Secret is deleted, so a removed key
+# stops working (the LLM route still deploys; live calls get 401 from Anthropic). Safe to re-run; re-run
+# after changing the key.
 #
 # Usage: scripts/anthropic-secret.sh
 set -euo pipefail
@@ -13,7 +14,8 @@ GW_NS="agentgateway-system"
 SECRET="anthropic-api-key"
 
 if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
-  log "ANTHROPIC_API_KEY not set in .env - skipping Secret ${GW_NS}/${SECRET} (live LLM calls will fail)"
+  kubectl delete secret "${SECRET}" -n "${GW_NS}" --ignore-not-found >/dev/null 2>&1 || true
+  log "ANTHROPIC_API_KEY not set in .env - no Secret ${GW_NS}/${SECRET} (live LLM calls get 401)"
   exit 0
 fi
 

@@ -1,4 +1,4 @@
-"""End-to-end scenarios S1-S33 on the running lab; `task demo:<group>` runs one group verbosely."""
+"""End-to-end scenarios S1-S34 on the running lab; `task demo:<group>` runs one group verbosely."""
 
 from __future__ import annotations
 
@@ -551,29 +551,41 @@ def test_llm_key_never_reaches_agents():
         assert can.stdout.strip() == "no"
 
 
-def _llm_calls() -> list[dict]:
-    logs = kubectl("logs", "-n", "agentgateway-system", "deploy/agentgateway-proxy", "--tail=500")
+def _llm_calls(max_tokens: int) -> list[dict]:
+    logs = kubectl("logs", "-n", "agentgateway-system", "deploy/agentgateway-proxy", "--tail=2000")
     entries = [json.loads(ln) for ln in logs.stdout.splitlines() if ln.startswith("{")]
     return [
         e
         for e in entries
-        if e.get("route") == "agentgateway-system/anthropic" and e.get("agent") == "llm-agent"
+        if e.get("route") == "agentgateway-system/anthropic"
+        and e.get("agent") == "llm-agent"
+        and e.get("gen_ai.request.max_tokens") == max_tokens
     ]
 
 
 def test_llm_access_log_has_agent_and_model(llm_token):
     """S33: the access log names the agent and role of an LLM call (with a key: model, tokens)."""
-    before = len(_llm_calls())
-    llm_post(llm_token)
+    # A max_tokens value no other test uses marks this request's log line (no clock comparison)
+    marker = 100 + uuid.uuid4().int % 900
+    resp = llm_post(llm_token, MESSAGE | {"max_tokens": marker})
+    assert resp.status_code == (200 if has_anthropic_key() else 401)
     deadline = time.time() + 30
     while time.time() < deadline:
-        calls = _llm_calls()
-        if len(calls) > before:
+        calls = _llm_calls(marker)
+        if calls:
             last = calls[-1]
-            assert last["agent_role"] == "llm"
-            if has_anthropic_key():
+            assert (last["agent_role"], last["http.status"]) == ("llm", resp.status_code)
+            assert last["gen_ai.request.model"] == "claude-haiku-5-5"
+            if resp.status_code == 200:
                 assert last["gen_ai.response.model"] == "claude-haiku-5-5"
                 assert last["gen_ai.usage.output_tokens"] > 0
             return
         time.sleep(2)
-    pytest.fail("no new access-log entry for the llm-agent call")
+    pytest.fail("no access-log entry for the llm-agent call")
+
+
+def test_llm_only_messages_api_routed(llm_token):
+    """S34: other Anthropic endpoints have no route, so batches cannot bypass the model pin."""
+    headers = {"authorization": f"Bearer {llm_token}", "anthropic-version": "2023-06-01"}
+    for path in ("/v1/models", "/v1/messages/batches", "/v1/files"):
+        assert httpx.get(f"{LLM_URL}{path}", headers=headers, timeout=15).status_code == 404

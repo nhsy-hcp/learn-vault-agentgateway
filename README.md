@@ -31,11 +31,12 @@ Host ports: 8200 (Vault), 13000 (agentgateway MCP) and 15000 (agentgateway admin
 ```bash
 task init             # pre-commit hooks, Helm repo, .env, both uv projects
 task all              # cluster, Vault, OIDC, PostgreSQL, agentgateway, MCP server, agents, verify (about 6 min)
-task test:all         # unit tests, verify and all 33 e2e scenarios: the one-command acceptance check
+task test:all         # unit tests, verify and all 34 e2e scenarios: the one-command acceptance check
 task llm              # llm-agent asks Claude Haiku through the gateway (needs ANTHROPIC_API_KEY in .env)
 task demo:rbac        # readers list and get orders; only operators cancel
 task demo:db-revoke   # revoke the server's database user; the next call recovers with a new one
 task logs:gateway     # follow the gateway access log: agent, role, tool, protocol
+task config:dump      # the gateway's live config (-- routes | policies | backends | all for detail)
 task ui               # open the admin UI (localhost:15000) and copy its password to the clipboard
 ```
 

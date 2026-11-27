@@ -91,8 +91,11 @@ task llm -- 'Name three Vault auth methods.'
 LLM_AGENT=orders-agent task llm            # 403: role operator may not use the LLM route
 ```
 
-Without a key the route still deploys: the gateway checks work, and live calls fail upstream with
-`401 invalid x-api-key`. The access log records `agent`, `agent_role`, `gen_ai.request.model`,
+Only `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens` are routed. Every other Anthropic
+endpoint (models, batches, files) gets 404, so an llm JWT cannot use batches to get around the model pin.
+
+Without a key the route still deploys and the gateway checks work. `task config:anthropic` then deletes the
+Secret, and live calls get `401 x-api-key header is required` from Anthropic. The access log records `agent`, `agent_role`, `gen_ai.request.model`,
 `gen_ai.response.model` and `gen_ai.usage.*` for each LLM call.
 
 The admin UI's **LLM → Models** page stays empty, and the Chat Playground is not offered. In controller mode
@@ -139,6 +142,10 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
 - Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
 - Vault: `task logs:vault` shows every Kubernetes login, token mint and database lease.
 - Database: `task db:users`.
+- Live gateway config (what the controller pushed over xDS): `task config:dump` prints a summary;
+  `task config:dump -- routes` (or `listeners`, `policies`, `backends`, `models`, `all`, or any jq filter) shows
+  the detail. It port-forwards to the proxy's loopback admin port for the one request and saves
+  `.tmp/config-dump.json`.
 
 Run the agents yourself:
 
@@ -166,9 +173,9 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 22-24 | `task demo:db` | The server's user is a Vault `v-…` user with an expiry, can only read orders and update status, and Vault has rotated the bootstrap admin password |
 | 25 | `task demo:db-revoke` | Revoking the server's leases drops its user; the next tool call gets a new one |
 | 26, 27 | `task demo:ui` | The admin UI needs the htpasswd login; the UI gateway serves no admin API (`/config_dump`, `POST /logging`: 404) |
-| 28-33 | `task demo:llm` | The LLM route: `401` without a JWT, `403` for reader and operator, no MCP tools for `role: llm`, a Haiku reply with the model pinned (skipped without a key), no key in any agent pod, and the access log names agent, model and tokens |
+| 28-34 | `task demo:llm` | The LLM route: `401` without a JWT, `403` for reader and operator, no MCP tools for `role: llm`, a Haiku reply with the model pinned (skipped without a key), no key in any agent pod, the access log names agent, model and tokens, and other Anthropic endpoints (models, batches, files) get `404` |
 
-`task test:e2e` runs all 33 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
+`task test:e2e` runs all 34 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
 unit tests and `verify`.
 
 ## After a laptop restart

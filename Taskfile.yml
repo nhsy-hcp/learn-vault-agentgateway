@@ -117,8 +117,8 @@ tasks:
       - rm -f .tmp/{{.CONTEXT}}-image.tar
 
   clean:
-    desc: Delete the k3d cluster, Vault init data, .env (UI password) and temporary files
-    prompt: This deletes the cluster, vault-init.json and .env. Continue?
+    desc: Delete the k3d cluster, Vault init data, .env (UI password, Anthropic API key) and temporary files
+    prompt: This deletes the cluster, vault-init.json and .env (including your ANTHROPIC_API_KEY). Continue?
     cmds:
       - k3d cluster delete {{.cluster_name}} || true
       - rm -f vault-init.json .env .env.bak
@@ -349,6 +349,12 @@ tasks:
           xdg-open "${url}" >/dev/null 2>&1
         fi
 
+  config:dump:
+    desc: "Show the proxy's live xDS config: summary, or task config:dump -- listeners|routes|policies|backends|models|all (or a jq filter)"
+    preconditions: *k3d_context
+    cmds:
+      - scripts/config-dump.sh {{.CLI_ARGS}}
+
   gateway:reload:
     desc: Restart the agentgateway controller so it re-fetches Vault's JWKS (after Vault re-init)
     preconditions: *k3d_context
@@ -438,7 +444,7 @@ tasks:
         vars: {K: "ui_"}
 
   demo:llm:
-    desc: Scenarios 28-33 - the LLM route needs a JWT with role llm; llm-agent gets a Haiku reply (skipped without a key)
+    desc: Scenarios 28-34 - the LLM route needs a JWT with role llm; llm-agent gets a Haiku reply (skipped without a key); only the Messages API is routed
     cmds:
       - task: demo:run
         vars: {K: "llm"}
