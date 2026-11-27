@@ -1,7 +1,7 @@
 # Walkthrough: agentgateway, Vault JWTs and dynamic PostgreSQL credentials
 
-Two agent pods call an orders MCP server through agentgateway, and a third calls Claude Haiku through the same
-gateway. agentgateway runs in **standalone mode**: configured by its own file (`k8s/gateway/config.yaml`), not by a
+Agent pods call two MCP servers through agentgateway, each on its own endpoint: an orders server (`/orders/mcp`) and
+HashiCorp's Terraform MCP server (`/terraform/mcp`). Another agent calls Claude Haiku through the same gateway. agentgateway runs in **standalone mode**: configured by its own file (`k8s/gateway/config.yaml`), not by a
 Kubernetes controller, which is what turns on its full admin UI (models, costs, sessions, logs and the
 playgrounds). Neither the agents nor the server hold a static secret: each pod proves who it is with its projected
 Kubernetes ServiceAccount token, and Vault turns that into something short-lived. Agents get a 5-minute JWT for the
@@ -25,9 +25,10 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 | Vault | `install` (= `install:vault`, `init:vault`, `unseal:vault`, `config:vault`) | Vault CE 2.2.1, single-node Raft, unsealed, audit to stdout |
 | Identity | `config:oidc` | `auth/kubernetes`, one role and entity per agent, OIDC key `agents`, roles `mcp-gateway`, `mcp-gateway-short`, `other-service` |
 | Database | `install:postgres`, `config:db-secret` | Database `orders`, connection `orders` (root rotated), role `mcp-orders`, Kubernetes auth role `mcp-server` |
-| Server | `deploy:mcp-server` | Images built and imported; `mcp/mcp-server` with its own ServiceAccount |
+| Server | `deploy:mcp-server` | Images built and imported; `orders-mcp/mcp-server` with its own ServiceAccount |
+| Terraform server | `deploy:terraform-mcp` | `terraform-mcp/terraform-mcp` (`hashicorp/terraform-mcp-server:1.4.1`, public registry tools, no credential) |
 | Gateway | `deploy:gateway` | `gateway/agentgateway` from `k8s/gateway/`: config, model price catalog, PVC, the UI login (`ui:password`) and the Anthropic key Secret (`config:anthropic`) |
-| Agents | `deploy:agents`, `verify` | `agents/orders-agent`, `agents/reporting-agent` and `agents/llm-agent` pods |
+| Agents | `deploy:agents`, `verify` | `agents/orders-agent`, `agents/reporting-agent`, `agents/llm-agent` and `agents/infra-agent` pods |
 
 ## The identities
 
@@ -36,7 +37,8 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 | `orders-agent` | `agents/orders-agent` | `auth/kubernetes/role/orders-agent` | JWT with `role: operator` |
 | `reporting-agent` | `agents/reporting-agent` | `auth/kubernetes/role/reporting-agent` | JWT with `role: reader` |
 | `llm-agent` | `agents/llm-agent` | `auth/kubernetes/role/llm-agent` | JWT with `role: llm` (LLM only, no MCP tools) |
-| orders MCP server | `mcp/mcp-server` | `auth/kubernetes/role/mcp-server` | `database/creds/mcp-orders`: a `v-…` user in group `mcp_orders` |
+| `infra-agent` | `agents/infra-agent` | `auth/kubernetes/role/infra-agent` | JWT with `role: infra` (Terraform tools only) |
+| orders MCP server | `orders-mcp/mcp-server` | `auth/kubernetes/role/mcp-server` | `database/creds/mcp-orders`: a `v-…` user in group `mcp_orders` |
 
 The role claim comes from the Vault entity's metadata (`vault/agents.txt`), not from anything on the
 ServiceAccount, so editing Kubernetes objects cannot escalate an agent. Every pod sets
@@ -54,11 +56,14 @@ The JWT claims template:
 ![Gateway policies](images/policy-chain.png)
 
 One agentgateway pod (`gateway/agentgateway`, Service `agentgateway.gateway.svc.cluster.local:13000`) serves three
-kinds of traffic on one port, each with its own authentication (`k8s/gateway/config.yaml`):
+kinds of traffic on one port, each with its own authentication (`k8s/gateway/config.yaml`). Each MCP server has its
+own endpoint, with its own policies:
 
 | Path | Who | Rules |
 | --- | --- | --- |
-| `/mcp` | `agent-client`, the MCP Playground | `mcp.policies`: strict Vault JWT (issuer and audience pinned, JWKS from Vault in-cluster); `mcpAuthorization` tool RBAC by role; `mcpGuardrails` bulk-export guardrail; `backendAuth.passthrough` (the server verifies the JWT again) |
+| `/orders/mcp` | `agent-client` (default `--server orders`) | route `orders-mcp`: strict Vault JWT (issuer and audience pinned, JWKS from Vault in-cluster); `mcpAuthorization` tool RBAC by role; `mcpGuardrails` bulk-export guardrail; `backendAuth.passthrough` (the server verifies the JWT again) |
+| `/mcp` | the UI's MCP Playground (`--server playground`) | the top-level `mcp:` block, which always serves `/mcp`: the same target and the same policies as `orders-mcp` (shared YAML anchors; scenario 37 checks they match) |
+| `/terraform/mcp` | `agent-client --server terraform` | route `terraform-mcp`: the same JWT check; RBAC `infra` all registry tools, `reader` three lookups that take a provider namespace; guardrail: the provider namespace must be `hashicorp` (`get_provider_details` takes only a doc ID, and the module and policy tools take none, so they are not covered; only `infra` has them); no `backendAuth` and `requestHeaderModifier` removes `Authorization`, `TFE_TOKEN`, `TFE_ADDRESS`, `TFE_SKIP_TLS_VERIFY` and `Origin`, so no credential reaches the server |
 | `/v1/messages`, `/v1/messages/count_tokens`, `/v1/chat/completions` | `agent-llm` (`llm-agent`), the Chat Playground | `llm.policies`: strict Vault JWT with `role: llm`; other paths and roles get `403`. `claude-haiku-5-5` is the only model (others get `404 model_not_found`); the gateway adds the Anthropic key |
 | `/ui`, `/api/*` | you, from this laptop | `ui.policies`: basic auth (`AGW_UI_PASSWORD`) and only the laptop as source: agent pods get `403` even with the password |
 
@@ -76,7 +81,31 @@ The RBAC rule is one CEL expression:
 | --- | --- | --- |
 | Access log | `frontendPolicies.accessLog` in `config.yaml` | Adds `agent`, `agent_role`, `session`, `mcp_method`, `mcp_tool`, `mcp_protocol`; LLM calls also carry `gen_ai.*` model and tokens and `agw.ai.usage.cost.total` |
 | Request log | `config.database` on the PVC `agentgateway-data` | SQLite behind the UI's Analytics and Logs (LLM requests, with prompts) |
-| NetworkPolicy | `k8s/gateway/networkpolicy.yaml`, `k8s/mcp-server/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | The gateway accepts port 13000 from the agents and the laptop only; only the gateway reaches the MCP server; only the server and Vault reach PostgreSQL |
+| NetworkPolicy | `k8s/gateway/networkpolicy.yaml`, `k8s/mcp-server/networkpolicy.yaml`, `k8s/terraform-mcp/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | The gateway accepts port 13000 from the agents and the laptop only; only the gateway reaches the MCP servers; the Terraform server may only reach DNS and HTTPS outside the cluster; only the orders server and Vault reach PostgreSQL |
+
+## The Terraform MCP server
+
+![Terraform MCP call through agentgateway](images/terraform-flow.png)
+
+`hashicorp/terraform-mcp-server:1.4.1` runs in namespace `terraform-mcp` with the `registry` toolset only (provider,
+module and policy lookups in the public Terraform Registry), streamable HTTP, stateless, and
+`ENABLE_TF_OPERATIONS=false`. It has no `TFE_TOKEN` and no ServiceAccount token, so it cannot reach HCP Terraform.
+It is configured with flags only: any of `TRANSPORT_MODE`, `TRANSPORT_HOST`, `TRANSPORT_PORT` or `MCP_ENDPOINT` in
+its environment switches it to an env-only start-up that ignores the flags (and enables every toolset).
+
+The server would accept a token per request (`Authorization: Bearer` or a `TFE_TOKEN` header), so the gateway must
+not pass the agent's Vault JWT through: the `terraform-mcp` route has no `backendAuth` and removes those headers
+(plus `TFE_SKIP_TLS_VERIFY`, and `Origin`, which the server's strict CORS refuses). Scenario 43 proves it with a header echo in the server's place.
+
+The server speaks MCP 2025-11-25 only. The gateway negotiates that version with it, so `agent-client --server
+terraform` reports `2025-11-25`, while `/orders/mcp` stays on 2026-07-28.
+
+```bash
+task agent AGENT=infra-agent -- --server terraform list                    # the 9 registry tools
+task agent AGENT=infra-agent -- --server terraform call get_latest_provider_version namespace=hashicorp name=vault
+task agent AGENT=infra-agent -- --server terraform call get_latest_provider_version namespace=someone name=x  # guardrail
+task agent AGENT=reporting-agent -- --server terraform list                # three namespace lookups
+```
 
 ## The LLM route
 
@@ -104,7 +133,7 @@ the clipboard, then exits. The UI and its Playgrounds share the gateway's port a
 | LLM → Logs | Every LLM call with prompt, response, tokens, cost and duration (`frontendPolicies.accessLog.database.llm: full`) |
 | LLM → Costs | The catalog source: the `anthropic` part of agentgateway's v1.7.0 price catalog, shipped as `k8s/gateway/catalog/model-catalog.json` and listed in `config.modelCatalog`. Analytics and Logs costs use it; the page lists only sources and inline custom costs, not the catalog's prices |
 | LLM → Chat Playground | Chat with Haiku; paste `task token AGENT=llm-agent` as the raw API key |
-| MCP → Servers, Tool Playground | The orders server; initialise and call tools with `task token AGENT=orders-agent` as the bearer token |
+| MCP → Servers, Tool Playground | The orders server on `/mcp` (the Playground only calls `/mcp`, a copy of `/orders/mcp`); initialise and call tools with `task token AGENT=orders-agent` as the bearer token |
 
 Things to know about the UI:
 - **Read-only.** `config.storage.mode: readOnly`: the UI shows the config but cannot change it (edits get
@@ -133,7 +162,7 @@ The SDK client sends `server/discover` first, then self-contained requests with 
 `Mcp-Session-Id`:
 
 ```http
-POST /mcp
+POST /orders/mcp
 Authorization: Bearer <vault-jwt>
 MCP-Protocol-Version: 2026-07-28
 Mcp-Method: tools/call
@@ -181,8 +210,9 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 25 | `task demo:db-revoke` | Revoking the server's leases drops its user; the next tool call gets a new one |
 | 26-32 | `task demo:llm` | The LLM route: `401` without or with a bad JWT, `403` for reader and operator, no MCP tools for `role: llm`, a Haiku reply and `404` for any other model (skipped without a key), no key in any agent pod, the access log names agent, model and tokens, other Anthropic endpoints (models, batches, files) get `403` |
 | 33-36 | `task demo:gateway` | MCP calls show in the gateway log under their session with RBAC and guardrail; the UI needs its login, runs read-only and lists the Haiku model; an llm-agent run shows in analytics under its agent and session, with cost and its prompt; one port keeps UI and traffic apart (a JWT does not open the UI, the UI login does not open LLM or MCP, agent pods are refused by the UI) |
+| 37-45 | `task demo:terraform` | `/mcp` gives the same tools, refusals and guardrail as `/orders/mcp`; `infra-agent` sees the 9 registry tools unprefixed and looks up a real provider version; readers see three lookups; each endpoint serves only its own server's tools; non-`hashicorp` providers are rejected; `401` without a JWT on every endpoint and no credential header reaches the Terraform server; agent pods cannot reach it directly; it negotiates MCP 2025-11-25 |
 
-`task test:e2e` runs all 36 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
+`task test:e2e` runs all 45 (about 2.5 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
 unit tests and `verify`.
 
 ## After a laptop restart

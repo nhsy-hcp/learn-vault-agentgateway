@@ -1,20 +1,20 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: mcp
+  name: orders-mcp
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: mcp-server
-  namespace: mcp
+  namespace: orders-mcp
 automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: mcp-server
-  namespace: mcp
+  namespace: orders-mcp
   labels:
     app.kubernetes.io/name: mcp-server
 spec:
@@ -87,7 +87,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: mcp-server
-  namespace: mcp
+  namespace: orders-mcp
   labels:
     app.kubernetes.io/name: mcp-server
 spec:

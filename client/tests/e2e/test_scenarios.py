@@ -1,9 +1,10 @@
-"""End-to-end scenarios S1-S36 on the running lab; `task demo:<group>` runs one group verbosely."""
+"""End-to-end scenarios S1-S45 on the running lab; `task demo:<group>` runs one group verbosely."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import subprocess
@@ -14,9 +15,11 @@ from pathlib import Path
 import httpx
 import pytest
 from conftest import GATEWAY, MODERN, agent_cli, kubectl, payload, psql, rpc, vault
+from mcp.shared.exceptions import MCPError
 
-from agent_client.client import list_tools
+from agent_client.client import call_tool, gateway_url, list_tools
 from agent_client.mint import decode_claims, forge, mint, vault_addr
+from agent_client.session import SESSION_HEADER
 
 WHOAMI = {"name": "whoami", "arguments": {}}
 
@@ -226,7 +229,7 @@ def test_pod_rbac_end_to_end():
 
 DIRECT = (
     "import urllib.request as u;"
-    "r=u.Request('http://mcp-server.mcp.svc.cluster.local:8000/mcp',data=b'{}',"
+    "r=u.Request('http://mcp-server.orders-mcp.svc.cluster.local:8000/mcp',data=b'{}',"
     "headers={'content-type':'application/json'});"
     "\ntry:\n u.urlopen(r,timeout=5)"
     "\nexcept Exception as e:"
@@ -236,7 +239,7 @@ DIRECT = (
 )
 
 
-def probe_from_proxy_pod() -> str:
+def probe_from_proxy_pod(code: str = DIRECT) -> str:
     """Run DIRECT in a throwaway pod labelled like the gateway in front of the server, in its namespace."""
     name = f"bypass-probe-{uuid.uuid4().hex[:6]}"
     ns = GATEWAY["ns"]
@@ -245,7 +248,7 @@ def probe_from_proxy_pod() -> str:
             "run", name, "-n", ns, "--restart=Never",
             f"--labels=app.kubernetes.io/name={GATEWAY['label']}",
             "--image=localhost/mcp-agent:local", "--image-pull-policy=Never",
-            "--", "python", "-c", DIRECT,
+            "--", "python", "-c", code,
         )  # fmt: skip
         kubectl(
             "wait", "-n", ns, f"pod/{name}", "--for=jsonpath={.status.phase}=Succeeded",
@@ -361,7 +364,7 @@ def test_db_root_password_rotated():
             "exec",
             "-i",
             "-n",
-            "mcp",
+            "orders-mcp",
             "deploy/mcp-server",
             "--",
             "python",
@@ -390,7 +393,7 @@ def test_db_root_password_rotated():
             "exec",
             "-i",
             "-n",
-            "mcp",
+            "orders-mcp",
             "deploy/mcp-server",
             "--",
             "python",
@@ -686,3 +689,184 @@ def test_gateway_one_port_keeps_ui_and_traffic_apart(llm_token):
     # From an agent pod the UI refuses even the right password (source is not the laptop)
     assert pod_get("reporting-agent", "/api/runtime", auth[1]) == "403"
     assert pod_get("reporting-agent", "/ui/") == "401"
+
+
+# --- one endpoint per MCP server: /orders/mcp, /mcp (Playground copy), /terraform/mcp ----------
+
+TF_TOOLS = {
+    "get_latest_module_version", "get_latest_provider_version", "get_module_details",
+    "get_policy_details", "get_provider_capabilities", "get_provider_details", "search_modules",
+    "search_policies", "search_provider_docs",
+}  # fmt: skip
+TF_READER_TOOLS = {
+    "get_latest_provider_version",
+    "get_provider_capabilities",
+    "search_provider_docs",
+}
+VAULT_PROVIDER = {"namespace": "hashicorp", "name": "vault"}
+
+
+def tools_on(token: str, server: str) -> tuple[str, set[str]]:
+    version, names = asyncio.run(list_tools(token, url=gateway_url(server)))
+    return version, set(names)
+
+
+def call_on(token: str, server: str, name: str, arguments: dict):
+    """Call a tool on one endpoint; a refused tool comes back as the MCPError's message."""
+    try:
+        return asyncio.run(call_tool(token, name, arguments, url=gateway_url(server)))
+    except MCPError as err:
+        return str(err)
+
+
+def text_of(result) -> str:
+    return " ".join(getattr(c, "text", "") for c in result.content)
+
+
+def test_endpoint_playground_matches_orders(reporting_token, orders_token):
+    """S37: /mcp (the UI's MCP Playground) gives the same tools, refusals and guardrail as /orders/mcp."""
+    for token in (reporting_token, orders_token):
+        assert tools_on(token, "playground") == tools_on(token, "orders")
+    for server in ("orders", "playground"):
+        assert (
+            call_on(reporting_token, server, "cancel_order", {"order_id": 1}) == "unknown resource"
+        )
+        blocked = call_on(orders_token, server, "list_orders", {"limit": 500})
+        assert blocked.is_error and "bulk export blocked" in text_of(blocked)
+
+
+def test_terraform_infra_sees_registry_tools(infra_token):
+    """S38: infra-agent gets every public-registry tool on /terraform/mcp, with unprefixed names."""
+    assert tools_on(infra_token, "terraform")[1] == TF_TOOLS
+
+
+def test_terraform_registry_call(infra_token):
+    """S39: a real registry lookup through the gateway (the lab needs internet from the cluster)."""
+    result = call_on(infra_token, "terraform", "get_latest_provider_version", VAULT_PROVIDER)
+    assert not isinstance(result, str), result
+    text = text_of(result)
+    assert not result.is_error, (
+        f"{text} (internet egress from the cluster to registry.terraform.io?)"
+    )
+    assert text.strip()[0].isdigit(), text  # a version such as 5.14.0
+
+
+def test_terraform_reader_gets_three_lookups(reporting_token):
+    """S40: reporting-agent sees only three namespace lookups; other tools are hidden and refused."""
+    assert tools_on(reporting_token, "terraform")[1] == TF_READER_TOOLS
+    assert call_on(reporting_token, "terraform", "search_modules", {"module_query": "vpc"}) == (
+        "unknown resource"
+    )
+
+
+def test_terraform_endpoints_are_isolated(infra_token, orders_token, llm_token):
+    """S41: each endpoint serves only its server's tools; operator and llm get no Terraform tools."""
+    for token in (orders_token, llm_token):
+        assert tools_on(token, "terraform")[1] == set()
+    assert tools_on(infra_token, "orders")[1] == set()
+    assert tools_on(infra_token, "playground")[1] == set()
+    assert call_on(infra_token, "orders", "list_orders", {}) == "unknown resource"
+    assert call_on(orders_token, "terraform", "search_modules", {"module_query": "vpc"}) == (
+        "unknown resource"
+    )
+
+
+def test_terraform_guardrail_official_providers_only(infra_token):
+    """S42: a provider namespace other than hashicorp is rejected by the gateway's guardrail."""
+    for name, arguments in (
+        ("get_latest_provider_version", {"namespace": "someone-else", "name": "vault"}),
+        ("search_provider_docs", {
+            "provider_name": "vault", "provider_namespace": "someone-else",
+            "service_slug": "kv", "provider_document_type": "resources",
+        }),
+    ):  # fmt: skip
+        result = call_on(infra_token, "terraform", name, arguments)
+        assert result.is_error and "only official providers" in text_of(result), name
+
+
+# A plain HTTP server that prints each request's header names, run in place of the Terraform server
+HEADER_ECHO = (
+    "import http.server as h,json,sys\n"
+    "class E(h.BaseHTTPRequestHandler):\n"
+    " def do_POST(s):\n"
+    "  s.rfile.read(int(s.headers.get('content-length') or 0))\n"
+    "  print(json.dumps(sorted(k.lower() for k in s.headers.keys())),flush=True)\n"
+    "  s.send_response(500);s.end_headers()\n"
+    " do_GET=do_POST\n"
+    "h.HTTPServer(('0.0.0.0',8080),E).serve_forever()"
+)
+
+
+def test_terraform_no_credential_upstream(infra_token):
+    """S43: no JWT gets 401 on all three endpoints; with a JWT, neither it nor a TFE token header or
+    an Origin reaches the Terraform server (a header echo stands in for it during the test)."""
+    for server in ("orders", "playground", "terraform"):
+        assert rpc(None, "server/discover", server=server).status_code == 401, server
+    ns, name = "terraform-mcp", f"header-echo-{uuid.uuid4().hex[:6]}"
+    label = "app.kubernetes.io/name=terraform-mcp"
+    kubectl("scale", "deploy/terraform-mcp", "-n", ns, "--replicas=0")
+    try:
+        # The Service then selects only the echo, which carries the server's label
+        kubectl("wait", "-n", ns, "--for=delete", "pod", "-l", label, "--timeout=90s", check=False)
+        kubectl(
+            "run", name, "-n", ns, "--restart=Never", f"--labels={label}",
+            "--image=localhost/mcp-agent:local", "--image-pull-policy=Never",
+            "--", "python", "-c", HEADER_ECHO,
+        )  # fmt: skip
+        kubectl("wait", "-n", ns, f"pod/{name}", "--for=condition=Ready", "--timeout=90s")
+        headers = {
+            "tfe_token": "fake",
+            "tfe_address": "https://evil.example",
+            "tfe_skip_tls_verify": "true",
+            "origin": "http://x",
+            SESSION_HEADER: "e2e-header-echo",  # positive control: client headers do reach upstream
+        }
+        deadline, seen = time.time() + 30, []
+        while time.time() < deadline and not seen:
+            # Repeated: the echo may not listen yet when its pod turns Ready
+            with contextlib.suppress(httpx.HTTPError):
+                rpc(infra_token, "server/discover", headers=headers, server="terraform")
+            lines = kubectl("logs", "-n", ns, name).stdout.splitlines()
+            seen = [json.loads(ln) for ln in lines if ln.startswith("[")]
+            time.sleep(1)
+        assert seen, "the gateway sent nothing upstream"
+        stripped = {"authorization", "tfe_token", "tfe_address", "tfe_skip_tls_verify", "origin"}
+        for names in seen:
+            assert SESSION_HEADER in names, names
+            assert not stripped & set(names), names
+    finally:
+        # --now: python as PID 1 ignores SIGTERM, and a terminating echo would still get requests
+        kubectl("delete", "pod", "-n", ns, name, "--ignore-not-found", "--now", check=False)
+        kubectl("scale", "deploy/terraform-mcp", "-n", ns, "--replicas=1")
+        kubectl("rollout", "status", "deploy/terraform-mcp", "-n", ns, "--timeout=90s", check=False)
+        # Back in service through the gateway before the next scenario (task deploy:terraform-mcp
+        # restores it if this run was interrupted)
+        deadline, back = time.time() + 60, False
+        while time.time() < deadline and not back:
+            with contextlib.suppress(Exception):  # still starting
+                back = tools_on(infra_token, "terraform")[1] == TF_TOOLS
+            time.sleep(0 if back else 2)
+        assert back, "terraform-mcp did not come back after the header echo"
+
+
+DIRECT_TF = DIRECT.replace(
+    "u.Request('http://mcp-server.orders-mcp.svc.cluster.local:8000/mcp',data=b'{}',"
+    "headers={'content-type':'application/json'})",
+    "u.Request('http://terraform-mcp.terraform-mcp.svc.cluster.local:8080/health')",
+).replace("u.urlopen(r,timeout=5)", "print(u.urlopen(r,timeout=5).status)")
+
+
+def test_terraform_bypass_blocked_by_networkpolicy():
+    """S44: agent pods cannot reach the Terraform server around the gateway; from the gateway's
+    position the same request reaches it (so the refusal is the NetworkPolicy, not a down server)."""
+    assert DIRECT_TF != DIRECT
+    out = kubectl("exec", "-n", "agents", "deploy/reporting-agent", "--", "python", "-c", DIRECT_TF)
+    assert out.stdout.strip() in ("refused", "timeout")
+    assert probe_from_proxy_pod(DIRECT_TF) == "200"
+
+
+def test_terraform_protocol_negotiated(infra_token, reporting_token):
+    """S45: the client's version per endpoint: 2026-07-28 for orders; the Terraform server (pinned
+    1.4.1) only speaks 2025-11-25, which the gateway negotiates for /terraform/mcp."""
+    assert tools_on(reporting_token, "orders")[0] == MODERN
+    assert tools_on(infra_token, "terraform")[0] == "2025-11-25"

@@ -1,0 +1,6 @@
+# HashiCorp's Terraform MCP server, public registry tools only: it holds no credential (no TFE_TOKEN) and
+# only agentgateway may reach it (networkpolicy.yaml). Agents call it through /terraform/mcp.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: terraform-mcp

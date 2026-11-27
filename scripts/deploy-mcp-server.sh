@@ -1,5 +1,5 @@
 #!/bin/bash
-# Deploy the MCP server into namespace mcp. It holds no static credential: it verifies the Vault JWT
+# Deploy the MCP server into namespace orders-mcp. It holds no static credential: it verifies the Vault JWT
 # that agentgateway passes through against Vault's JWKS, and logs in to Vault with its projected
 # ServiceAccount token for a dynamic PostgreSQL user. Safe to re-run.
 #
@@ -10,7 +10,7 @@ source "$(dirname "$0")/lib.sh"
 
 APP_IMAGE="${1:?Usage: deploy-mcp-server.sh <app-image>}"
 OUT_DIR=".tmp/rendered"
-NS="mcp"
+NS="orders-mcp"
 
 kubectl create namespace "${NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 

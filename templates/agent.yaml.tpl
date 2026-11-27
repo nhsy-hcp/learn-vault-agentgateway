@@ -36,9 +36,9 @@ spec:
             - {name: AGENT, value: "${AGENT}"}
             - {name: SA_TOKEN_FILE, value: /var/run/secrets/vault/token}
             - {name: LAB_VAULT_ADDR, value: "http://vault.vault.svc.cluster.local:8200"}
-            # agentgateway: MCP (agent-client) and LLM (agent-llm; it adds the Anthropic key, the pod sends
+            # agentgateway base URL: MCP (agent-client adds /orders/mcp, /terraform/mcp or /mcp) and LLM (agent-llm; it adds the Anthropic key, the pod sends
             # only its JWT)
-            - {name: MCP_GATEWAY_URL, value: "http://agentgateway.gateway.svc.cluster.local:13000/mcp"}
+            - {name: MCP_GATEWAY_URL, value: "http://agentgateway.gateway.svc.cluster.local:13000"}
             - {name: ANTHROPIC_BASE_URL, value: "http://agentgateway.gateway.svc.cluster.local:13000"}
           resources:
             requests: {cpu: 10m, memory: 64Mi}

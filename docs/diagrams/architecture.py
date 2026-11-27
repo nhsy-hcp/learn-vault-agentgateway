@@ -20,26 +20,33 @@ from diagrams.onprem.security import Vault
 
 W = "2.0"  # one width for every node, so the one-node frames line up in a grid
 
-# Request path on the top row, the services it depends on below it
+# Three rows: callers on top, the MCP servers in the middle, the services they depend on below
 with diagram("architecture", direction="TB", nodesep="0.5", ranksep="0.6", dpi="100"):
     with group("k3d cluster", GREY, "white"):
         with client_ns("agents"):
             agents = icon(
                 Pod,
                 "agent pods",
-                "orders, reporting, llm\nroles operator, reader, llm",
+                "orders, reporting, llm, infra\nroles operator, reader, llm, infra",
                 width=W,
             )
         with gateway_ns():
             gateway = icon(
                 Pod,
                 "agentgateway",
-                "standalone mode\nMCP, LLM, admin UI",
+                "/orders/mcp, /terraform/mcp\nLLM, admin UI (standalone)",
                 width=W,
             )
-        with server_ns("mcp"):
+        with server_ns("orders-mcp"):
             server = icon(
                 Pod, "orders MCP server", "list, get, cancel\nwhoami", width=W
+            )
+        with server_ns("terraform-mcp"):
+            terraform = icon(
+                Pod,
+                "Terraform MCP server",
+                "public registry tools\nno credential",
+                width=W,
             )
         with vault_ns("vault"):
             vault = icon(
@@ -57,12 +64,17 @@ with diagram("architecture", direction="TB", nodesep="0.5", ranksep="0.6", dpi="
                 PostgreSQL, "PostgreSQL", "database orders\ndynamic v- users", width=W
             )
 
-    same_rank(agents, gateway, server)
+    same_rank(agents, gateway)
+    same_rank(server, terraform)
     same_rank(vault, api, pg)
 
-    # Invisible edges only set the layout
+    # Invisible edges only set the layout: the two top rows stack in two columns, centred over the three
+    # services (each middle node sits between two of them)
     hidden(agents, gateway, weight="0")
-    hidden(gateway, server, weight="0")
-    hidden(agents, vault)
-    hidden(gateway, api)
-    hidden(server, pg)
+    hidden(server, terraform, weight="0")
+    hidden(agents, server, weight="10")
+    hidden(gateway, terraform, weight="10")
+    hidden(server, vault)
+    hidden(server, api)
+    hidden(terraform, api)
+    hidden(terraform, pg)

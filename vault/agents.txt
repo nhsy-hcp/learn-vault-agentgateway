@@ -1,5 +1,7 @@
-# agent-name gateway-role (operator: all tools, reader: list_orders, get_order, whoami,
-# llm: no MCP tools, only the Anthropic route /anthropic)
+# agent-name gateway-role. Orders (/orders/mcp, /mcp): operator all tools, reader list_orders, get_order,
+# whoami. Terraform (/terraform/mcp): infra all registry tools, reader three provider lookups (each takes a provider namespace).
+# llm: no MCP tools, only the LLM route (/v1/*).
 orders-agent operator
 reporting-agent reader
 llm-agent llm
+infra-agent infra

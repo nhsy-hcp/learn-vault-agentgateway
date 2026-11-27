@@ -3,9 +3,14 @@
 Defaults to MCP 2026-07-28 (`mode=auto`: `server/discover`, stateless per-request envelope);
 `--mode legacy` forces the 2025-11-25 initialize handshake to show version negotiation.
 
+`--server` picks the gateway endpoint: orders (/orders/mcp, default), terraform (/terraform/mcp) or
+playground (/mcp, the copy of orders that the admin UI's MCP Playground calls).
+
 Examples:
     agent-client --agent reporting-agent list
     agent-client --agent orders-agent call cancel_order order_id=3
+    agent-client --agent infra-agent --server terraform call get_latest_provider_version \
+        namespace=hashicorp name=vault
 """
 
 from __future__ import annotations
@@ -29,12 +34,22 @@ from mcp.shared.exceptions import MCPError
 from agent_client.mint import mint
 from agent_client.session import SESSION_HEADER, session_id
 
-DEFAULT_GATEWAY_URL = "http://localhost:13000/mcp"  # k3d maps agentgateway to the laptop
+DEFAULT_GATEWAY_URL = "http://localhost:13000"  # k3d maps agentgateway to the laptop
+# One MCP endpoint per server on the gateway
+SERVERS = {"orders": "/orders/mcp", "terraform": "/terraform/mcp", "playground": "/mcp"}
 
 
-def gateway_url() -> str:
-    """agentgateway's MCP endpoint (agent pods set MCP_GATEWAY_URL to the in-cluster Service)."""
-    return os.environ.get("MCP_GATEWAY_URL", DEFAULT_GATEWAY_URL)
+def gateway_url(server: str = "orders") -> str:
+    """agentgateway's MCP endpoint for `server`; agent pods set MCP_GATEWAY_URL to the in-cluster Service."""
+    if server not in SERVERS:
+        raise ValueError(f"unknown server {server!r} (one of {', '.join(SERVERS)})")
+    base = os.environ.get("MCP_GATEWAY_URL", DEFAULT_GATEWAY_URL).rstrip("/")
+    # MCP_GATEWAY_URL is the gateway's base URL; tolerate an old value that still names an endpoint
+    for path in sorted(SERVERS.values(), key=len, reverse=True):
+        if base.endswith(path):
+            base = base[: -len(path)]
+            break
+    return base + SERVERS[server]
 
 
 @asynccontextmanager
@@ -99,6 +114,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--agent", default=os.environ.get("AGENT", "reporting-agent"))
     parser.add_argument("--mode", default="auto", help="auto (2026-07-28) | legacy (handshake)")
+    parser.add_argument(
+        "--server",
+        default=os.environ.get("MCP_SERVER", "orders"),
+        choices=sorted(SERVERS),
+        help="gateway endpoint: orders (/orders/mcp), terraform (/terraform/mcp), playground (/mcp)",
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="list the tools this agent may use")
     call = sub.add_parser("call", help="call a tool")
@@ -106,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     call.add_argument("args", nargs="*", metavar="key=value")
     args = parser.parse_args(argv)
     session = session_id()
+    url = gateway_url(args.server)
 
     try:
         token = mint(args.agent)
@@ -113,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"agent": args.agent, "error": f"token exchange failed: {exc}"}))
         return 3
     if args.cmd == "list":
-        version, names = asyncio.run(list_tools(token, args.mode, session))
+        version, names = asyncio.run(list_tools(token, args.mode, session, url=url))
         print(
             json.dumps(
                 {"agent": args.agent, "session": session, "protocol": version, "tools": names}
@@ -128,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
                 _parse_args(args.args),
                 args.mode,
                 session,
+                url=url,
             )
         )
     except MCPError as err:

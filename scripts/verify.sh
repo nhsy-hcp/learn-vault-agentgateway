@@ -1,6 +1,7 @@
 #!/bin/bash
-# Quick health check of the running lab: unauthenticated requests are refused, an agent pod can exchange its
-# ServiceAccount token and list its tools through agentgateway, the LLM route refuses a non-llm role (no
+# Quick health check of the running lab: unauthenticated requests are refused on every MCP endpoint, agent
+# pods can exchange their ServiceAccount token and list their tools through agentgateway (orders and
+# Terraform, plus one public-registry call), the LLM route refuses a non-llm role (no
 # Anthropic call is made, so no key is needed), and the admin UI needs its login. Safe to re-run.
 #
 # Usage: scripts/verify.sh
@@ -12,21 +13,42 @@ BASE="http://localhost:13000"
 fail=0
 
 # The gateway may still be starting after a deploy
+discover() {
+  curl -s -o /dev/null -w '%{http_code}' "${BASE}$1" -H 'content-type: application/json' \
+    -H 'accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"server/discover"}' || true
+}
 code=""
 for _ in $(seq 1 20); do
-  code="$(curl -s -o /dev/null -w '%{http_code}' "${BASE}/mcp" -H 'content-type: application/json' \
-    -H 'accept: application/json, text/event-stream' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"server/discover"}' || true)"
+  code="$(discover /orders/mcp)"
   [ "${code}" = "401" ] && break
   sleep 0.5
 done
-if [ "${code}" = "401" ]; then log "ok    MCP without a token -> 401"; else err "MCP without a token -> ${code:-none} (want 401)"; fail=1; fi
+for path in /orders/mcp /mcp /terraform/mcp; do
+  [ "${path}" = /orders/mcp ] || code="$(discover "${path}")"
+  if [ "${code}" = "401" ]; then log "ok    MCP ${path} without a token -> 401"
+  else err "MCP ${path} without a token -> ${code:-none} (want 401)"; fail=1; fi
+done
 
 out="$(kubectl exec -n "${AGENTS_NS}" deploy/reporting-agent -- agent-client list)"
 if echo "${out}" | jq -e '.protocol == "2026-07-28" and (.tools | sort) == ["get_order", "list_orders", "whoami"]' >/dev/null; then
   log "ok    reporting-agent pod: ${out}"
 else
   err "reporting-agent pod: ${out}"; fail=1
+fi
+
+out="$(kubectl exec -n "${AGENTS_NS}" deploy/infra-agent -- agent-client --server terraform list)"
+if echo "${out}" | jq -e '(.tools | length) == 9 and (.tools | index("search_modules"))' >/dev/null; then
+  log "ok    infra-agent pod, /terraform/mcp: $(echo "${out}" | jq -c '{protocol, tools: (.tools | length)}')"
+else
+  err "infra-agent pod, /terraform/mcp: ${out}"; fail=1
+fi
+out="$(kubectl exec -n "${AGENTS_NS}" deploy/infra-agent -- agent-client --server terraform \
+  call get_latest_provider_version namespace=hashicorp name=vault || true)"
+if echo "${out}" | jq -e '.isError == false' >/dev/null; then
+  log "ok    public registry via the gateway: hashicorp/vault $(echo "${out}" | jq -r .text)"
+else
+  err "public registry via the gateway (internet egress from the cluster?): ${out}"; fail=1
 fi
 
 # Exit code 2 with status 403: a valid JWT whose role is not llm is refused (no Anthropic call is made)

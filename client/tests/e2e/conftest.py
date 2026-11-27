@@ -23,7 +23,13 @@ META = {
 }
 
 
-def rpc(token: str | None, method: str, headers: dict | None = None, **params) -> httpx.Response:
+def rpc(
+    token: str | None,
+    method: str,
+    headers: dict | None = None,
+    server: str = "orders",
+    **params,
+) -> httpx.Response:
     """One raw MCP 2026-07-28 request to the gateway (no SDK), so status codes stay visible."""
     hdrs = {
         "content-type": "application/json",
@@ -37,7 +43,7 @@ def rpc(token: str | None, method: str, headers: dict | None = None, **params) -
         hdrs["authorization"] = f"Bearer {token}"
     hdrs |= headers or {}
     body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {**params, "_meta": META}}
-    return httpx.post(gateway_url(), json=body, headers=hdrs, timeout=15)
+    return httpx.post(gateway_url(server), json=body, headers=hdrs, timeout=15)
 
 
 def payload(resp: httpx.Response) -> dict:
@@ -76,6 +82,11 @@ def orders_token() -> str:
 @pytest.fixture
 def llm_token() -> str:
     return mint("llm-agent")
+
+
+@pytest.fixture
+def infra_token() -> str:
+    return mint("infra-agent")
 
 
 def psql(sql: str) -> str:

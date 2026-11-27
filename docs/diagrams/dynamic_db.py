@@ -20,7 +20,11 @@ PHASES = [
         [
             ("note", "mcp", "Read projected SA token\n(aud = vault, 10 min)"),
             ("call", "mcp", "vault", "POST auth/kubernetes/login (role = mcp-server)"),
-            ("note", "vault", "TokenReview with the\nKubernetes API: mcp/mcp-server"),
+            (
+                "note",
+                "vault",
+                "TokenReview with the\nKubernetes API: orders-mcp/mcp-server",
+            ),
             ("reply", "vault", "mcp", "Vault token, policy mcp-server"),
         ],
     ),

@@ -6,11 +6,16 @@
 #   MCP. No API keys: the UI's Virtual API Keys are not enabled (no llm.policies.apiKey).
 # - LLM: Anthropic, claude-haiku-5-5 is the only model (others are refused); only the Messages API and the OpenAI-format
 #   chat endpoint the UI's Chat Playground uses. The key comes from Secret gateway/anthropic-api-key.
-# - MCP: the orders MCP server with per-tool RBAC by role, a bulk-export guardrail and JWT passthrough (the
-#   server verifies the JWT again).
+# - MCP: one endpoint per server, each with its own per-tool RBAC by role and guardrail:
+#   - /orders/mcp: the orders MCP server, bulk-export guardrail, JWT passthrough (the server verifies it again);
+#   - /terraform/mcp: HashiCorp's Terraform MCP server (public registry tools only), official-providers
+#     guardrail, no credential upstream (the JWT and any TFE token headers are removed);
+#   - /mcp: a copy of /orders/mcp for the UI's MCP Playground, which only calls /mcp. Keep its policies equal
+#     to orders-mcp (they share the YAML anchors below; e2e checks the parity).
 # - Request log: SQLite on the PVC, with prompts and responses (frontendPolicies.accessLog.database.llm).
 #   User = the agent, Group = the agent session (x-agent-session-id).
-# - One port, 13000: LLM (/v1/*), MCP (/mcp) and the admin UI (/ui and its /api, basic auth, `task ui`).
+# - One port, 13000: LLM (/v1/*), MCP (/orders/mcp, /terraform/mcp, /mcp) and the admin UI (/ui and its
+#   /api, basic auth, `task ui`).
 #   The UI and its Playgrounds are on the same origin as the gateway, so no CORS. The UI only answers the
 #   laptop: k3d's NodePort traffic reaches the pod from the node bridge 10.42.0.1 (single-node k3s), agent
 #   pods from their own addresses, so they cannot try the login. The admin port 127.0.0.1:15000 stays
@@ -68,7 +73,7 @@ data:
     llm:
       gateways: default
       policies:
-        jwtAuth:
+        jwtAuth: &vault-jwt
           mode: strict
           issuer: http://vault.vault.svc.cluster.local:8200/v1/identity/oidc
           audiences: [mcp-gateway]
@@ -87,32 +92,80 @@ data:
         - id: haiku
           name: claude-haiku-5-5
           provider: {reference: anthropic}
+    # Orders: RBAC (operator all tools, reader read-only) and the bulk-export guardrail, shared with /mcp
+    routes:
+      - name: orders-mcp
+        gateways: default
+        matches:
+          - path: {pathPrefix: /orders/mcp}
+        policies: &orders-policies
+          jwtAuth: *vault-jwt
+          mcpAuthorization:
+            rules:
+              - >-
+                (mcp.tool.name in ["list_orders", "get_order", "whoami"] &&
+                jwt.role in ["operator", "reader"]) ||
+                (mcp.tool.name == "cancel_order" && jwt.role == "operator")
+          mcpGuardrails:
+            processors:
+              - kind: expression
+                methods: {"tools/call": request}
+                condition: >-
+                  mcp.tool.name == "list_orders" && has(mcp.params.arguments.limit) &&
+                  int(mcp.params.arguments.limit) > 50
+                reject: bulk export blocked - list_orders is limited to 50 orders per call
+          backendAuth:
+            passthrough: {}
+        backends:
+          - mcp:
+              targets:
+                - name: orders
+                  mcp:
+                    host: http://mcp-server.orders-mcp.svc.cluster.local:8000/mcp
+      # Terraform (public registry tools): infra all, reader three lookups that take a provider namespace
+      # (so the guardrail covers all of them), operator and llm none.
+      # No backendAuth: the Vault JWT must not reach the server, which would read it as an HCP Terraform
+      # token. The server rejects any request with an Origin header (strict CORS), so that goes too.
+      - name: terraform-mcp
+        gateways: default
+        matches:
+          - path: {pathPrefix: /terraform/mcp}
+        policies:
+          jwtAuth: *vault-jwt
+          requestHeaderModifier:
+            remove: [authorization, tfe_token, tfe_address, tfe_skip_tls_verify, origin]
+          mcpAuthorization:
+            rules:
+              - >-
+                (jwt.role == "infra" && mcp.tool.name in ["get_latest_provider_version",
+                "get_provider_capabilities", "get_provider_details", "search_provider_docs", "search_modules",
+                "get_latest_module_version", "get_module_details", "search_policies", "get_policy_details"]) ||
+                (jwt.role == "reader" && mcp.tool.name in ["get_latest_provider_version",
+                "get_provider_capabilities", "search_provider_docs"])
+          # Official (hashicorp) providers only, for the tools that take a provider namespace. Not covered:
+          # get_provider_details (a registry doc ID only) and the module and policy tools (infra only)
+          mcpGuardrails:
+            processors:
+              - kind: expression
+                methods: {"tools/call": request}
+                condition: >-
+                  (has(mcp.params.arguments.namespace) &&
+                  string(mcp.params.arguments.namespace) != "hashicorp") ||
+                  (has(mcp.params.arguments.provider_namespace) &&
+                  string(mcp.params.arguments.provider_namespace) != "hashicorp")
+                reject: only official providers - the provider namespace must be hashicorp
+        backends:
+          - mcp:
+              statefulMode: stateless
+              targets:
+                - name: terraform
+                  mcp:
+                    host: http://terraform-mcp.terraform-mcp.svc.cluster.local:8080/mcp
+    # /mcp: the copy of orders-mcp for the UI's MCP Playground (same target, same policies)
     mcp:
       gateways: default
       targets:
         - name: orders
           mcp:
-            host: http://mcp-server.mcp.svc.cluster.local:8000/mcp
-      policies:
-        jwtAuth:
-          mode: strict
-          issuer: http://vault.vault.svc.cluster.local:8200/v1/identity/oidc
-          audiences: [mcp-gateway]
-          jwks:
-            url: http://vault.vault.svc.cluster.local:8200/v1/identity/oidc/.well-known/keys
-        mcpAuthorization:
-          rules:
-            - >-
-              (mcp.tool.name in ["list_orders", "get_order", "whoami"] &&
-              jwt.role in ["operator", "reader"]) ||
-              (mcp.tool.name == "cancel_order" && jwt.role == "operator")
-        mcpGuardrails:
-          processors:
-            - kind: expression
-              methods: {"tools/call": request}
-              condition: >-
-                mcp.tool.name == "list_orders" && has(mcp.params.arguments.limit) &&
-                int(mcp.params.arguments.limit) > 50
-              reject: bulk export blocked - list_orders is limited to 50 orders per call
-        backendAuth:
-          passthrough: {}
+            host: http://mcp-server.orders-mcp.svc.cluster.local:8000/mcp
+      policies: *orders-policies

@@ -9,7 +9,8 @@ vars:
   vault_chart_version: "0.34.1"
   vault_image: hashicorp/vault
   vault_version_tag: "2.2.1"
-  # agentgateway runs as its own image in standalone mode (pinned in k8s/gateway/deployment.yaml)
+  # agentgateway runs as its own image in standalone mode (pinned in k8s/gateway/deployment.yaml); so does
+  # HashiCorp's Terraform MCP server (hashicorp/terraform-mcp-server, pinned in k8s/terraform-mcp/deployment.yaml)
   # Dynamic PostgreSQL users for the MCP server (database/roles/mcp-orders)
   db_default_ttl: 10m
   db_max_ttl: 30m
@@ -137,7 +138,7 @@ tasks:
   # Workflow
   # ==========================================================================
   all:
-    desc: prerequisites -> cluster -> Vault -> OIDC -> PostgreSQL -> MCP server -> agentgateway -> agents -> verify
+    desc: prerequisites -> cluster -> Vault -> OIDC -> PostgreSQL -> MCP servers -> agentgateway -> agents -> verify
     cmds:
       - task: deps
       - task: cluster:up
@@ -146,6 +147,7 @@ tasks:
       - task: install:postgres
       - task: config:db-secret
       - task: deploy:mcp-server
+      - task: deploy:terraform-mcp
       - task: deploy:gateway
       - task: deploy:agents
       - task: verify
@@ -262,20 +264,26 @@ tasks:
   # agentgateway
   # ==========================================================================
   deploy:mcp-server:
-    desc: Build/import the image and deploy the MCP server (ns mcp), which verifies Vault JWTs
+    desc: Build/import the image and deploy the MCP server (ns orders-mcp), which verifies Vault JWTs
     preconditions: *k3d_context
     cmds:
       - task: build
       - scripts/deploy-mcp-server.sh {{.app_image}}
 
+  deploy:terraform-mcp:
+    desc: Deploy HashiCorp's Terraform MCP server (ns terraform-mcp, public registry tools only, no credential)
+    preconditions: *k3d_context
+    cmds:
+      - scripts/deploy-terraform-mcp.sh
+
   deploy:agents:
-    desc: Deploy the agent ServiceAccounts and pods (ns agents); each holds only a projected SA token
+    desc: Deploy the agent ServiceAccounts and pods (ns agents, one per vault/agents.txt line incl. infra-agent); each holds only a projected SA token
     preconditions: *k3d_context
     cmds:
       - scripts/deploy-agents.sh {{.agent_image}}
 
   agent:
-    desc: "Run the agent CLI inside an agent pod (AGENT=orders-agent, then e.g. -- list | -- call get_order order_id=1)"
+    desc: "Run the agent CLI inside an agent pod (AGENT=orders-agent, then e.g. -- list | -- call get_order order_id=1 | -- --server terraform list)"
     preconditions: *k3d_context
     cmds:
       - kubectl exec -n agents deploy/{{.AGENT | default "reporting-agent"}} -- agent-client {{.CLI_ARGS | default "list"}}
@@ -322,7 +330,7 @@ tasks:
       - kubectl rollout status deploy/agentgateway -n gateway --timeout=3m
 
   verify:
-    desc: No-token requests get 401, the reporting-agent pod lists its tools, the LLM route refuses a non-llm role, the UI needs its login
+    desc: No-token requests get 401 on every MCP endpoint, the reporting-agent and infra-agent pods list their tools (one live registry call), the LLM route refuses a non-llm role, the UI needs its login
     preconditions: *k3d_context
     cmds:
       - scripts/verify.sh
@@ -408,6 +416,12 @@ tasks:
       - task: demo:run
         vars: {K: "test_gateway_"}
 
+  demo:terraform:
+    desc: Scenarios 37-45 - /mcp equals /orders/mcp; the Terraform MCP server on /terraform/mcp with its own RBAC, guardrail and no credential upstream
+    cmds:
+      - task: demo:run
+        vars: {K: "test_endpoint_ or test_terraform_"}
+
   demo:run:
     internal: true
     cmds:
@@ -419,7 +433,7 @@ tasks:
   logs:
     desc: "Follow the MCP server's JSON log (authorised agent and role per request)"
     cmds:
-      - kubectl logs -f -n mcp deploy/mcp-server
+      - kubectl logs -f -n orders-mcp deploy/mcp-server
 
   logs:gateway:
     desc: Follow agentgateway's JSON access log (LLM and MCP requests with agent, role, tool, model, cost)
@@ -437,18 +451,19 @@ tasks:
     cmds:
       - |
         unset VIRTUAL_ENV  # use docs/diagrams/.venv, not an outer activated venv
-        for f in architecture token_flow policy_chain dynamic_db llm_flow; do
+        for f in architecture token_flow policy_chain dynamic_db llm_flow terraform_flow; do
           echo "Rendering ${f}..."
           uv run --frozen python "${f}.py"
         done
 
   status:
-    desc: Show cluster, Vault, gateway and MCP server status
+    desc: Show cluster, Vault, gateway and MCP servers status
     silent: true
     cmds:
       - kubectl get nodes
       - kubectl get pods -n vault -o wide 2>/dev/null || true
-      - kubectl get pods -n mcp -o wide 2>/dev/null || true
+      - kubectl get pods -n orders-mcp -o wide 2>/dev/null || true
+      - kubectl get pods -n terraform-mcp -o wide 2>/dev/null || true
       - kubectl get pods -n postgres -o wide 2>/dev/null || true
       - kubectl get pods -n agents -o wide 2>/dev/null || true
       - kubectl get pods -n gateway -o wide 2>/dev/null || true

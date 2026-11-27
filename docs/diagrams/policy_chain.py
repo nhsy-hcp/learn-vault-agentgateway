@@ -17,7 +17,12 @@ PHASES = [
     (
         "1. mcp.policies.jwtAuth (strict)",
         [
-            ("call", "agent", "gw", "POST /mcp, Bearer JWT, Mcp-Method, Mcp-Name"),
+            (
+                "call",
+                "agent",
+                "gw",
+                "POST /orders/mcp, Bearer JWT, Mcp-Method, Mcp-Name",
+            ),
             ("call", "gw", "vault", "JWKS (cached 5 min)"),
             ("note", "gw", "iss, aud mcp-gateway,\nexp, signature"),
             ("reply", "gw", "agent", "401 if missing, forged, expired or wrong aud"),

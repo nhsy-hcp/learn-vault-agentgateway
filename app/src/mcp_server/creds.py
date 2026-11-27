@@ -1,6 +1,6 @@
 """Dynamic PostgreSQL credentials from Vault, fetched with the pod's own ServiceAccount token.
 
-No Vault Proxy and no stored secret: the server reads its projected ServiceAccount token
+No stored secret: the server reads its projected ServiceAccount token
 (aud=vault), logs in to Vault Kubernetes auth, reads database/creds/<role> and caches the result
 until 80 % of the lease has passed. `invalidate()` forces a fresh user, e.g. after the lease was
 revoked and PostgreSQL rejects the login.

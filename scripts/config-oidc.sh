@@ -5,7 +5,7 @@
 #   - Kubernetes auth at auth/kubernetes/: Vault reviews pod tokens with its own (auto-rotated) pod
 #     token, allowed by the chart's auth-delegator binding; login tokens must have aud=vault
 #   - one role per agent bound to ServiceAccount agents/<agent>; alias name = "agents/<agent>"
-#   - an entity per agent whose metadata role=<operator|reader> drives gateway RBAC (managed here,
+#   - an entity per agent whose metadata role=<operator|reader|llm|infra> drives gateway RBAC (managed here,
 #     not by anyone who can edit the ServiceAccount)
 #   - issuer pinned to the in-cluster Service URL (the chart sets api_addr to the pod IP)
 #   - RS256 key "agents"; roles mcp-gateway (aud mcp-gateway, 5 min), mcp-gateway-short (same aud,

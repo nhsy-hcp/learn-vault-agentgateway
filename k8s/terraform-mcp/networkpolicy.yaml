@@ -1,0 +1,33 @@
+# Ingress only from agentgateway. Egress: DNS, and HTTPS to any address outside the k3s pod and service
+# networks (registry.terraform.io; NetworkPolicy cannot name hosts, so this also allows the node network,
+# the laptop and the internet on 443).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: terraform-mcp
+  namespace: terraform-mcp
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: terraform-mcp}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: gateway}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: agentgateway}
+      ports:
+        - {port: 8080, protocol: TCP}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - ipBlock: {cidr: 0.0.0.0/0, except: [10.42.0.0/16, 10.43.0.0/16]}
+      ports:
+        - {port: 443, protocol: TCP}

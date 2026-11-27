@@ -5,7 +5,7 @@
 #
 #   - database/config/orders: connection as vault_admin, password rotated straight away (rotate-root)
 #   - database/roles/mcp-orders: users IN ROLE mcp_orders (SELECT orders.items, UPDATE status)
-#   - auth/kubernetes/role/mcp-server: SA mcp/mcp-server, aud vault, policy mcp-server
+#   - auth/kubernetes/role/mcp-server: SA orders-mcp/mcp-server, aud vault, policy mcp-server
 #
 # Usage: scripts/config-db-secret.sh <default_ttl> <max_ttl>
 set -euo pipefail
@@ -55,6 +55,6 @@ log "database/roles/mcp-orders (ttl ${DEFAULT_TTL}/${MAX_TTL})"
 
 vault_cmd_in policy write mcp-server - < vault/policies/mcp-server.hcl >/dev/null
 vault_cmd write auth/kubernetes/role/mcp-server \
-  bound_service_account_names=mcp-server bound_service_account_namespaces=mcp \
+  bound_service_account_names=mcp-server bound_service_account_namespaces=orders-mcp \
   audience=vault token_policies=mcp-server token_ttl=10m token_max_ttl=15m >/dev/null
 log "Kubernetes auth role mcp-server -> policy mcp-server"
