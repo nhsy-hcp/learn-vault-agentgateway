@@ -9,7 +9,10 @@ source "$(dirname "$0")/lib.sh"
 
 AGENT_IMAGE="${1:?Usage: deploy-agents.sh <agent-image>}"
 OUT_DIR=".tmp/rendered/agents"
-export AGENT_IMAGE
+# agent-client talks to the controller gateway when it is deployed, else to the standalone one
+AGENT_GATEWAY=standalone
+kubectl get gateway/agentgateway-proxy -n agentgateway-system >/dev/null 2>&1 && AGENT_GATEWAY=controller
+export AGENT_IMAGE AGENT_GATEWAY
 
 kubectl apply -f k8s/agents/serviceaccounts.yaml >/dev/null
 mkdir -p "${OUT_DIR}"
@@ -20,10 +23,10 @@ for AGENT in ${agents}; do
   existed=false
   kubectl get "deploy/${AGENT}" -n "${AGENTS_NS}" >/dev/null 2>&1 && existed=true
   # shellcheck disable=SC2016 # literal ${VAR} names for envsubst, not expansions
-  envsubst '${AGENT} ${AGENT_IMAGE}' < templates/agent.yaml.tpl > "${OUT_DIR}/${AGENT}.yaml"
+  envsubst '${AGENT} ${AGENT_IMAGE} ${AGENT_GATEWAY}' < templates/agent.yaml.tpl > "${OUT_DIR}/${AGENT}.yaml"
   kubectl apply -f "${OUT_DIR}/${AGENT}.yaml" >/dev/null
   [ "${existed}" = true ] && kubectl rollout restart "deploy/${AGENT}" -n "${AGENTS_NS}" >/dev/null
-  log "Applied agent ${AGENT}"
+  log "Applied agent ${AGENT} (MCP via the ${AGENT_GATEWAY} gateway)"
 done
 for AGENT in ${agents}; do
   kubectl rollout status "deploy/${AGENT}" -n "${AGENTS_NS}" --timeout=3m

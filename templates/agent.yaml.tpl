@@ -41,6 +41,8 @@ spec:
             # and MCP (agent-client --gateway standalone)
             - {name: ANTHROPIC_BASE_URL, value: "http://agentgateway.agentgateway.svc.cluster.local:14000"}
             - {name: STANDALONE_MCP_URL, value: "http://agentgateway.agentgateway.svc.cluster.local:14000/mcp"}
+            # agent-client's default gateway: controller when the lab deploys it (CONTROLLER=true), else standalone
+            - {name: AGENT_GATEWAY, value: "${AGENT_GATEWAY}"}
           resources:
             requests: {cpu: 10m, memory: 64Mi}
             limits: {memory: 256Mi}

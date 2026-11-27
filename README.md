@@ -2,9 +2,10 @@
 
 AI agents on k3d call an orders MCP server through [agentgateway](https://agentgateway.dev) without holding any
 static secret. Each agent pod exchanges its Kubernetes ServiceAccount token for a short-lived Vault identity JWT;
-agentgateway checks that JWT, filters and refuses tools per role, and applies a guardrail. A third agent calls
-Claude Haiku through a second agentgateway in standalone mode, which also carries MCP and shows its full admin UI:
-models, costs per agent and session, logs and the chat and MCP playgrounds (`task ui`). Agents send only their JWT;
+agentgateway checks that JWT, filters and refuses tools per role, and applies a guardrail. agentgateway runs in
+standalone mode and also carries a third agent's Claude Haiku calls, with its full admin UI: models, costs per agent
+and session, logs and the chat and MCP playgrounds (`task ui`). `CONTROLLER=true task all` adds a second agentgateway
+managed by the Kubernetes controller (Gateway API resources) for MCP. Agents send only their JWT;
 the standalone gateway adds the Anthropic API key. The MCP server queries
 PostgreSQL with its own dynamic Vault database user. Everything speaks the latest MCP spec revision, 2026-07-28
 (stateless: no handshake, no sessions).
@@ -26,7 +27,8 @@ No agent may export orders in bulk: `list_orders` with `limit` over 50 is reject
 - To lint (optional): pre-commit, shellcheck, gitleaks, yamllint, hadolint and ruff. `task lint` checks them first.
 - To render the diagrams (optional): Graphviz (`task docs:diagrams`).
 
-Host ports, all bound to 127.0.0.1: 8200 (Vault), 13000 (controller-managed agentgateway, MCP), 14000 (standalone
+Host ports, all bound to 127.0.0.1: 8200 (Vault), 13000 (controller-managed agentgateway, MCP, only with
+`CONTROLLER=true`), 14000 (standalone
 agentgateway, LLM and MCP) and 16006 (standalone agentgateway admin UI).
 
 ## Quick start

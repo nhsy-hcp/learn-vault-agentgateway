@@ -3,14 +3,33 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import httpx
 import pytest
 
-from agent_client.client import gateway_url
-from agent_client.mint import mint
+# The MCP scenarios run against the controller-managed gateway when the lab deploys it (CONTROLLER=true),
+# else against the standalone one. Set before gateway_url() is first used.
+CONTROLLER = (
+    subprocess.run(
+        ["kubectl", "get", "gateway/agentgateway-proxy", "-n", "agentgateway-system"],
+        capture_output=True,
+        check=False,
+    ).returncode
+    == 0
+)
+os.environ.setdefault("AGENT_GATEWAY", "controller" if CONTROLLER else "standalone")
+# The gateway those requests go through: namespace, Deployment and pod label (bypass and log scenarios)
+GATEWAY = (
+    {"ns": "agentgateway-system", "deploy": "agentgateway-proxy", "label": "agentgateway-proxy"}
+    if os.environ["AGENT_GATEWAY"] == "controller"
+    else {"ns": "agentgateway", "deploy": "agentgateway", "label": "agentgateway-standalone"}
+)
+
+from agent_client.client import gateway_url  # noqa: E402
+from agent_client.mint import mint  # noqa: E402
 
 MODERN = "2026-07-28"
 META = {

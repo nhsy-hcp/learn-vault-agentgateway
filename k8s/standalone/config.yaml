@@ -46,6 +46,7 @@ data:
           agent_sub: jwt.sub
           mcp_method: mcp.methodName
           mcp_tool: mcp.tool.name
+          mcp_protocol: request.headers["mcp-protocol-version"]
     gateways:
       default:
         port: 14000

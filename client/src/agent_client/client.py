@@ -33,9 +33,14 @@ DEFAULT_GATEWAY_URL = "http://localhost:13000/mcp"
 DEFAULT_STANDALONE_URL = "http://127.0.0.1:14000/mcp"  # k3d maps it to the laptop
 
 
-def gateway_url(gateway: str = "controller") -> str:
+def default_gateway() -> str:
+    """AGENT_GATEWAY (controller | standalone): standalone unless the lab deploys the controller."""
+    return os.environ.get("AGENT_GATEWAY", "controller")
+
+
+def gateway_url(gateway: str | None = None) -> str:
     """MCP endpoint of the controller-managed gateway or of the standalone one."""
-    if gateway == "standalone":
+    if (gateway or default_gateway()) == "standalone":
         return os.environ.get("STANDALONE_MCP_URL", DEFAULT_STANDALONE_URL)
     return os.environ.get("MCP_GATEWAY_URL", DEFAULT_GATEWAY_URL)
 
@@ -105,8 +110,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--gateway",
         choices=["controller", "standalone"],
-        default="controller",
-        help="controller-managed gateway (default) or the standalone one",
+        default=default_gateway(),
+        help="controller-managed or standalone gateway (default: AGENT_GATEWAY, else controller)",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="list the tools this agent may use")

@@ -4,12 +4,13 @@ Rules and orientation for AI agents working in this repository.
 
 ## Purpose
 
-A local lab (learn-vault-agentgateway) showing agentgateway v1.7.0 (Kubernetes controller mode) enforcing JWT
-auth, per-tool RBAC and a guardrail on MCP 2026-07-28 in front of an orders MCP server. Agent JWTs are minted by Vault
+A local lab (learn-vault-agentgateway) showing agentgateway v1.7.0 enforcing JWT auth, per-tool RBAC and a
+guardrail on MCP 2026-07-28 in front of an orders MCP server. Agent JWTs are minted by Vault
 identity OIDC in exchange for each pod's Kubernetes ServiceAccount token; the server's PostgreSQL user is a Vault
-dynamic credential fetched the same way. A second agentgateway runs in standalone mode (namespace `agentgateway`,
-config file `k8s/standalone/config.yaml`) for LLM (Claude Haiku, `role: llm` only) and MCP, with its full admin UI
-(`task ui`). The walkthrough is `docs/walkthrough.md`.
+dynamic credential fetched the same way. agentgateway runs in standalone mode (namespace `agentgateway`, config
+file `k8s/standalone/config.yaml`) for LLM (Claude Haiku, `role: llm` only) and MCP, with its full admin UI
+(`task ui`). `CONTROLLER=true` (env or `.env`) also deploys agentgateway in Kubernetes controller mode (Gateway API
+resources, `k8s/gateway/`, MCP on localhost:13000); `verify`, e2e and `agent-client` use it when present. The walkthrough is `docs/walkthrough.md`.
 
 ## Rules
 
@@ -54,7 +55,7 @@ config file `k8s/standalone/config.yaml`) for LLM (Claude Haiku, `role: llm` onl
 | --- | --- |
 | `task init` | Installs pre-commit hooks, adds the Helm repo, creates `.env`, syncs both uv projects |
 | `task deps` | Checks the CLI tools the lab needs; lint tools are listed as optional (`task lint` requires them) |
-| `task all` (`up`) | Builds the whole lab: cluster, Vault, OIDC, PostgreSQL, agentgateway, MCP server, gateway, agents, verify |
+| `task all` (`up`) | Builds the whole lab: cluster, Vault, OIDC, PostgreSQL, MCP server, standalone gateway, agents, verify; `CONTROLLER=true` adds the controller-managed gateway |
 | `task down` | Stops the cluster, keeping its data; afterwards run `task cluster:up` and `task unseal:vault` |
 | `task lint` | Runs every pre-commit hook plus a full-history gitleaks scan |
 | `task test` | Runs the server and client unit tests (no cluster) |
@@ -75,7 +76,7 @@ For the full list, run `task --list`.
 1. Run `task deps` first and stop if anything is missing. Scripts must run on macOS `/bin/bash` 3.2, so no
    associative arrays and no `mapfile`.
 2. Run tasks in order. If a step fails, stop and report rather than improvising changes.
-3. Use `localhost:8200` for Vault and `localhost:13000/mcp` for the controller gateway from the laptop (`localhost:14000` for the standalone gateway, `localhost:16006/ui/` for its UI), and
+3. Use `localhost:8200` for Vault and `localhost:13000/mcp` for the controller gateway (`CONTROLLER=true` only) from the laptop (`localhost:14000` for the standalone gateway, `localhost:16006/ui/` for its UI), and
    `kubectl exec vault-0` for Vault configuration.
-4. Vault must be unsealed and `config:oidc` done before `deploy:gateway` and `deploy:standalone` (both fetch the
+4. Vault must be unsealed and `config:oidc` done before `deploy:standalone` and `deploy:gateway` (both fetch the
    JWKS; the standalone gateway exits if it cannot).

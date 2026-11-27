@@ -1,8 +1,9 @@
 # Walkthrough: agentgateway, Vault JWTs and dynamic PostgreSQL credentials
 
-Two agent pods call an orders MCP server through agentgateway, and a third calls Claude Haiku. Two agentgateways
-run side by side: one managed by the Kubernetes controller (Gateway API resources, MCP), and one in standalone mode
-(its own config file, LLM and MCP) whose full admin UI shows models, costs, sessions and the playgrounds. Neither
+Two agent pods call an orders MCP server through agentgateway, and a third calls Claude Haiku. By default one
+agentgateway runs, in standalone mode (its own config file, LLM and MCP), whose full admin UI shows models, costs,
+sessions and the playgrounds. `CONTROLLER=true` adds a second one managed by the Kubernetes controller (Gateway API
+resources, MCP on localhost:13000), so both modes run side by side. Neither
 the agents nor the server hold a static secret: each pod proves who it is with its projected Kubernetes
 ServiceAccount token, and Vault turns that into something short-lived. Agents get a 5-minute JWT for the gateways;
 the server gets a 10-minute PostgreSQL user. The Anthropic API key stays in the standalone gateway (see
@@ -16,6 +17,7 @@ the server gets a 10-minute PostgreSQL user. The Anthropic API key stays in the 
 task init          # pre-commit hooks, Helm repo, .env, both uv projects
 # optional, for live LLM calls: set ANTHROPIC_API_KEY=sk-ant-... in .env
 task all           # every step below, then verify
+CONTROLLER=true task all   # also the controller-managed gateway (or set CONTROLLER=true in .env)
 ```
 
 A fresh run takes about 6 minutes. `task all` stops at the first failing step. Re-running it is safe.
@@ -26,9 +28,9 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 | Vault | `install` (= `install:vault`, `init:vault`, `unseal:vault`, `config:vault`) | Vault CE 2.2.1, single-node Raft, unsealed, audit to stdout |
 | Identity | `config:oidc` | `auth/kubernetes`, one role and entity per agent, OIDC key `agents`, roles `mcp-gateway`, `mcp-gateway-short`, `other-service` |
 | Database | `install:postgres`, `config:db-secret` | Database `orders`, connection `orders` (root rotated), role `mcp-orders`, Kubernetes auth role `mcp-server` |
-| Gateway | `install:gateway-api`, `install:agentgateway` | Gateway API CRDs v1.6.3, agentgateway v1.7.0 controller |
+| Gateway (`CONTROLLER=true` only) | `install:gateway-api`, `install:agentgateway` | Gateway API CRDs v1.6.3, agentgateway v1.7.0 controller |
 | Server | `deploy:mcp-server` | Images built and imported; `mcp/mcp-server` with its own ServiceAccount |
-| Policies | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough |
+| Policies (`CONTROLLER=true` only) | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough |
 | Standalone | `deploy:standalone` | `agentgateway/agentgateway` from `k8s/standalone/`: LLM and MCP on 14000, the UI login (`ui:password`) and the Anthropic key Secret (`config:anthropic`) |
 | Agents | `deploy:agents`, `verify` | `agents/orders-agent`, `agents/reporting-agent` and `agents/llm-agent` pods |
 
@@ -82,7 +84,7 @@ UI. It carries both traffic types on port 14000 (`agentgateway.agentgateway.svc.
 | Traffic | Who | Rules |
 | --- | --- | --- |
 | LLM (`/v1/messages`, `/v1/messages/count_tokens`, `/v1/chat/completions`) | `llm-agent` (`agent-llm`) | Vault JWT with `role: llm` (no API keys). `claude-haiku-5-5` is the only model (others get `404 model_not_found`). Other paths, and other roles, get `403` |
-| MCP (`/mcp`) | `agent-client --gateway standalone` | Vault JWT only, with the same tool RBAC, bulk-export guardrail and JWT passthrough as the controller gateway |
+| MCP (`/mcp`) | `agent-client` (default without the controller; `--gateway standalone` otherwise) | Vault JWT only, with the same tool RBAC, bulk-export guardrail and JWT passthrough as the controller gateway |
 
 The Anthropic key goes from `ANTHROPIC_API_KEY` in `.env` into the Secret `agentgateway/anthropic-api-key`
 (`task config:anthropic`, on stdin) and reaches only the gateway, as an env var read at start-up. Without a key the
@@ -189,7 +191,8 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 26-32 | `task demo:llm` | The standalone gateway's LLM route: `401` without or with a bad JWT, `403` for reader and operator, no MCP tools for `role: llm` on either gateway, a Haiku reply and `404` for any other model (skipped without a key), no key in any agent pod, the access log names agent, model and tokens, other Anthropic endpoints (models, batches, files) get `403` |
 | 33-35 | `task demo:standalone` | MCP through the standalone gateway has the same RBAC and guardrail; its UI needs the login, runs in standalone mode and lists the Haiku model; an llm-agent run shows in analytics under its agent and session, with cost and its prompt |
 
-`task test:e2e` runs all 35 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
+Scenarios 1-25 run against the controller gateway when it is deployed, else against the standalone gateway
+(same MCP policies). `task test:e2e` runs all 35 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
 unit tests and `verify`.
 
 ## After a laptop restart

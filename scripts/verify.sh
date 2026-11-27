@@ -1,41 +1,46 @@
 #!/bin/bash
-# Quick health check of the running lab: policies attached, unauthenticated requests refused, an
-# agent pod can exchange its ServiceAccount token and list its tools through both gateways, the LLM
-# route refuses a non-llm role (no Anthropic call is made, so no key is needed), and the standalone
-# UI needs its login. Safe to re-run.
+# Quick health check of the running lab: an agent pod can exchange its ServiceAccount token and list its
+# tools through the standalone gateway (and the controller gateway with its policies, when deployed),
+# unauthenticated requests are refused, the LLM route refuses a non-llm role (no Anthropic call is made,
+# so no key is needed), and the standalone UI needs its login. Safe to re-run.
 #
 # Usage: scripts/verify.sh
 set -euo pipefail
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
 
-GATEWAY="${MCP_GATEWAY_URL:-http://localhost:13000/mcp}"
 fail=0
 
-for p in agentgateway-system/jwt-vault agentgateway-system/accesslog-agent mcp/orders-mcp; do
-  status="$(kubectl get agentgatewaypolicy "${p#*/}" -n "${p%/*}" \
-    -o jsonpath='{range .status.ancestors[0].conditions[*]}{.type}={.status} {end}')"
-  if echo "${status}" | grep -q 'Accepted=True' && echo "${status}" | grep -q 'Attached=True'; then
-    log "ok    policy ${p}: ${status}"
+# The controller-managed gateway only when the lab deploys it (CONTROLLER=true task all)
+if kubectl get gateway/agentgateway-proxy -n agentgateway-system >/dev/null 2>&1; then
+  GATEWAY="${MCP_GATEWAY_URL:-http://localhost:13000/mcp}"
+  for p in agentgateway-system/jwt-vault agentgateway-system/accesslog-agent mcp/orders-mcp; do
+    status="$(kubectl get agentgatewaypolicy "${p#*/}" -n "${p%/*}" \
+      -o jsonpath='{range .status.ancestors[0].conditions[*]}{.type}={.status} {end}')"
+    if echo "${status}" | grep -q 'Accepted=True' && echo "${status}" | grep -q 'Attached=True'; then
+      log "ok    policy ${p}: ${status}"
+    else
+      err "policy ${p}: ${status:-no status}"; fail=1
+    fi
+  done
+  out="$(kubectl exec -n "${AGENTS_NS}" deploy/reporting-agent -- agent-client --gateway controller list)"
+  if echo "${out}" | jq -e '.protocol == "2026-07-28" and (.tools | sort) == ["get_order", "list_orders", "whoami"]' >/dev/null; then
+    log "ok    reporting-agent via the controller gateway: ${out}"
   else
-    err "policy ${p}: ${status:-no status}"; fail=1
+    err "reporting-agent via the controller gateway: ${out}"; fail=1
   fi
-done
+else
+  GATEWAY="http://localhost:14000/mcp"
+  log "skip  controller-managed gateway not deployed (CONTROLLER=true task all adds it)"
+fi
 
 code="$(curl -s -o /dev/null -w '%{http_code}' "${GATEWAY}" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"server/discover"}')"
-if [ "${code}" = "401" ]; then log "ok    no token -> 401"; else err "no token -> ${code} (want 401)"; fail=1; fi
-
-out="$(kubectl exec -n "${AGENTS_NS}" deploy/reporting-agent -- agent-client list)"
-if echo "${out}" | jq -e '.protocol == "2026-07-28" and (.tools | sort) == ["get_order", "list_orders", "whoami"]' >/dev/null; then
-  log "ok    reporting-agent pod: ${out}"
-else
-  err "reporting-agent pod: ${out}"; fail=1
-fi
+if [ "${code}" = "401" ]; then log "ok    no token -> 401 (${GATEWAY})"; else err "no token on ${GATEWAY} -> ${code} (want 401)"; fail=1; fi
 
 # Standalone gateway (namespace agentgateway): MCP with the same RBAC, LLM only for role llm
 out="$(kubectl exec -n "${AGENTS_NS}" deploy/reporting-agent -- agent-client --gateway standalone list)"
-if echo "${out}" | jq -e '(.tools | sort) == ["get_order", "list_orders", "whoami"]' >/dev/null; then
+if echo "${out}" | jq -e '.protocol == "2026-07-28" and (.tools | sort) == ["get_order", "list_orders", "whoami"]' >/dev/null; then
   log "ok    reporting-agent via the standalone gateway: ${out}"
 else
   err "reporting-agent via the standalone gateway: ${out}"; fail=1

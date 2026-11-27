@@ -34,7 +34,7 @@ with diagram("architecture", direction="TB", nodesep="0.5", ranksep="0.6", dpi="
             gateway = icon(
                 Pod,
                 "agentgateway",
-                "controller mode: MCP\nJWT, tool RBAC, guardrail",
+                "controller mode (optional)\nMCP: JWT, RBAC, guardrail",
                 width=W,
             )
         with gateway_ns("agentgateway"):

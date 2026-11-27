@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import MODERN, agent_cli, kubectl, payload, psql, rpc, vault
+from conftest import GATEWAY, MODERN, agent_cli, kubectl, payload, psql, rpc, vault
 
 from agent_client.client import list_tools
 from agent_client.mint import decode_claims, forge, mint, vault_addr
@@ -237,43 +237,25 @@ DIRECT = (
 
 
 def probe_from_proxy_pod() -> str:
-    """Run DIRECT in a throwaway pod labelled like the proxy, in agentgateway-system."""
+    """Run DIRECT in a throwaway pod labelled like the gateway in front of the server, in its namespace."""
     name = f"bypass-probe-{uuid.uuid4().hex[:6]}"
+    ns = GATEWAY["ns"]
     try:
         kubectl(
-            "run",
-            name,
-            "-n",
-            "agentgateway-system",
-            "--restart=Never",
-            "--labels=app.kubernetes.io/name=agentgateway-proxy",
-            "--image=localhost/mcp-agent:local",
-            "--image-pull-policy=Never",
-            "--",
-            "python",
-            "-c",
-            DIRECT,
-        )
+            "run", name, "-n", ns, "--restart=Never",
+            f"--labels=app.kubernetes.io/name={GATEWAY['label']}",
+            "--image=localhost/mcp-agent:local", "--image-pull-policy=Never",
+            "--", "python", "-c", DIRECT,
+        )  # fmt: skip
         kubectl(
-            "wait",
-            "-n",
-            "agentgateway-system",
-            f"pod/{name}",
-            "--for=jsonpath={.status.phase}=Succeeded",
+            "wait", "-n", ns, f"pod/{name}", "--for=jsonpath={.status.phase}=Succeeded",
             "--timeout=90s",
-        )
-        return kubectl("logs", "-n", "agentgateway-system", name).stdout.strip()
+        )  # fmt: skip
+        return kubectl("logs", "-n", ns, name).stdout.strip()
     finally:
         kubectl(
-            "delete",
-            "pod",
-            "-n",
-            "agentgateway-system",
-            name,
-            "--ignore-not-found",
-            "--wait=false",
-            check=False,
-        )
+            "delete", "pod", "-n", ns, name, "--ignore-not-found", "--wait=false", check=False
+        )  # fmt: skip
 
 
 def test_bypass_without_jwt_401():
@@ -290,7 +272,7 @@ def test_bypass_blocked_by_networkpolicy():
 
 
 def _agent_calls() -> list[dict]:
-    logs = kubectl("logs", "-n", "agentgateway-system", "deploy/agentgateway-proxy", "--tail=500")
+    logs = kubectl("logs", "-n", GATEWAY["ns"], f"deploy/{GATEWAY['deploy']}", "--tail=500")
     entries = [json.loads(ln) for ln in logs.stdout.splitlines() if ln.startswith("{")]
     return [
         e
