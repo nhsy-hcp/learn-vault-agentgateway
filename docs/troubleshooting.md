@@ -18,9 +18,12 @@
 | Tool calls fail and the server logs `db_login_failed` repeatedly | Vault sealed, or the `mcp-server` Kubernetes auth role or `database/roles/mcp-orders` missing | `task unseal:vault`, then `task config:db-secret` |
 | `database/config/orders` keeps the old password after PostgreSQL was recreated | The connection is only written once; its root password was rotated for the old database | `task clean && task all` (or delete `database/config/orders` and re-run `task config:db-secret`) |
 | localhost:8200 or :13000 refuses connections from another machine | Host ports are bound to 127.0.0.1 only | By design; use the laptop itself |
-| `agent-llm` returns status 401 `x-api-key header is required` or `invalid x-api-key` | The Secret is missing or holds a wrong key | Set `ANTHROPIC_API_KEY=sk-ant-...` in `.env` (value only, no repeated `ANTHROPIC_API_KEY=`), then `task config:anthropic` |
 | `task config:anthropic` says the key does not start with `sk-ant-` | The variable name or quotes were pasted into the value | Fix the line in `.env` |
-| `agent-llm` returns status 403 `authorization failed` | The agent's role is not `llm` | Use `llm-agent` (`task llm`); roles are set in `vault/agents.txt` |
-| LLM calls hang or fail with a connection error | The proxy pod cannot reach api.anthropic.com | Check the laptop's internet access and proxy settings for the container runtime |
-| `verify` fails with `agent-llm: executable file not found` on an existing lab | The agent image predates the LLM route | `task config:oidc build deploy:agents deploy:gateway` |
-| An llm JWT gets 404 on `/anthropic/v1/models`, batches or files | Only the Messages API is routed | By design (keeps the model pin) |
+| `agent-llm` returns status 401 `x-api-key header is required` or `invalid x-api-key` | The Secret is missing or holds a wrong key | Set `ANTHROPIC_API_KEY=sk-ant-...` in `.env` (value only), then `task config:anthropic` (restarts the standalone gateway) |
+| `agent-llm` returns status 403 `authorization failed` | The agent's role is not `llm`, or the path is not a Messages or chat endpoint | Use `llm-agent` (`task llm`); roles are set in `vault/agents.txt` |
+| LLM calls hang or fail with a connection error | The standalone gateway cannot reach api.anthropic.com | Check the laptop's internet access and the container runtime's proxy settings |
+| The standalone gateway pod restarts with `failed to load JWKS` | Vault is sealed or was re-initialised (after `task down` / `cluster:up`) | `task unseal:vault`, then `task gateway:reload` |
+| `task ui` login fails | The gateway reads the htpasswd hash at start-up | `task ui:password` (restarts it) |
+| Chat or MCP Playground fails with a CORS or network error | The page was not opened as http://localhost:16006, or port 14000 is not forwarded | Use `task ui` (it forwards both ports) |
+| The Playground answers 403 | The pasted token is not an llm JWT (chat) or has no tools (MCP) | `task token AGENT=llm-agent` for chat, `task token AGENT=orders-agent` for MCP |
+| MCP calls do not appear in the UI's Logs or Analytics | agentgateway records LLM requests only in its request log | See `task logs:standalone` |

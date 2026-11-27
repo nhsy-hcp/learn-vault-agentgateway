@@ -1,21 +1,35 @@
 #!/bin/bash
-# Copy ANTHROPIC_API_KEY (from .env) into the Secret agentgateway-system/anthropic-api-key, which the
-# anthropic-backend policy reads (k8s/llm/policy.yaml). Only the gateway sees it; agent pods never do.
-# The key is sent on stdin, never as an argument. Without a key the Secret is deleted, so a removed key
-# stops working (the LLM route still deploys; live calls get 401 from Anthropic). Safe to re-run; re-run
-# after changing the key.
+# Copy ANTHROPIC_API_KEY (from .env) into the Secret agentgateway/anthropic-api-key, which the standalone
+# gateway reads as an env var (k8s/standalone/deployment.yaml). Only the gateway sees it; agent pods
+# never do. The key is sent on stdin, never as an argument. Without a key the Secret is deleted, so a
+# removed key stops working (live calls then get 401 from Anthropic). The gateway reads the key at
+# start-up, so it is restarted when running. Safe to re-run; re-run after changing the key.
 #
 # Usage: scripts/anthropic-secret.sh
 set -euo pipefail
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
 
-GW_NS="agentgateway-system"
+NS="agentgateway"
 SECRET="anthropic-api-key"
 
+# Earlier revisions kept the key for the controller gateway's LLM route
+kubectl delete secret "${SECRET}" -n agentgateway-system --ignore-not-found >/dev/null 2>&1 || true
+
+restart() {
+  if kubectl get deploy/agentgateway -n "${NS}" >/dev/null 2>&1; then
+    kubectl rollout restart deploy/agentgateway -n "${NS}" >/dev/null
+    kubectl rollout status deploy/agentgateway -n "${NS}" --timeout=3m >/dev/null
+    log "Restarted the standalone gateway to load the key"
+  fi
+}
+
 if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
-  kubectl delete secret "${SECRET}" -n "${GW_NS}" --ignore-not-found >/dev/null 2>&1 || true
-  log "ANTHROPIC_API_KEY not set in .env - no Secret ${GW_NS}/${SECRET} (live LLM calls get 401)"
+  if kubectl get secret "${SECRET}" -n "${NS}" >/dev/null 2>&1; then
+    kubectl delete secret "${SECRET}" -n "${NS}" >/dev/null
+    restart
+  fi
+  log "ANTHROPIC_API_KEY not set in .env - no Secret ${NS}/${SECRET} (live LLM calls get 401)"
   exit 0
 fi
 
@@ -29,10 +43,12 @@ case "${ANTHROPIC_API_KEY}" in
     ;;
 esac
 
-kubectl create namespace "${GW_NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-# Default key "Authorization": agentgateway sends it upstream as Anthropic's x-api-key header
+kubectl create namespace "${NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+before="$(kubectl get secret "${SECRET}" -n "${NS}" -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || true)"
 printf '%s' "${ANTHROPIC_API_KEY}" \
-  | kubectl create secret generic "${SECRET}" -n "${GW_NS}" --from-file=Authorization=/dev/stdin \
+  | kubectl create secret generic "${SECRET}" -n "${NS}" --from-file=ANTHROPIC_API_KEY=/dev/stdin \
     --dry-run=client -o yaml \
   | kubectl apply -f - >/dev/null
-log "Secret ${GW_NS}/${SECRET} written from ANTHROPIC_API_KEY"
+after="$(kubectl get secret "${SECRET}" -n "${NS}" -o jsonpath='{.metadata.resourceVersion}')"
+log "Secret ${NS}/${SECRET} written from ANTHROPIC_API_KEY"
+[ "${before}" = "${after}" ] || restart

@@ -1,4 +1,4 @@
-"""LLM route: an agent calls Claude Haiku through agentgateway with only its Vault JWT."""
+"""LLM call: an agent calls Claude Haiku through the standalone agentgateway with only its Vault JWT."""
 
 from diagrams.k8s.compute import Pod
 from diagrams.onprem.network import Internet
@@ -8,7 +8,7 @@ from sequence import render
 ACTORS = {
     "app": "llm-agent pod",
     "vault": "Vault",
-    "gw": "agentgateway",
+    "gw": "agentgateway\n(standalone)",
     "api": "Anthropic API",
 }
 
@@ -26,8 +26,8 @@ PHASES = [
     (
         "2. The gateway checks the JWT and the role",
         [
-            ("call", "app", "gw", "POST /anthropic/v1/messages, Bearer <JWT>"),
-            ("note", "gw", "jwt-vault: issuer, audience\nanthropic-rbac: role == llm"),
+            ("call", "app", "gw", "POST /v1/messages, Bearer <JWT>"),
+            ("note", "gw", "jwtAuth: issuer, audience\nauthorization: role == llm"),
         ],
     ),
     (
@@ -36,7 +36,7 @@ PHASES = [
             (
                 "note",
                 "gw",
-                "Drop Authorization, add x-api-key\n(Secret), pin claude-haiku-5-5",
+                "Drop Authorization, add x-api-key\n(Secret); model claude-haiku-5-5 only",
             ),
             ("call", "gw", "api", "POST /v1/messages"),
             ("reply", "api", "gw", "message, usage"),

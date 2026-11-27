@@ -23,7 +23,7 @@ import httpx
 from agent_client.mint import mint
 from agent_client.session import SESSION_HEADER, session_id
 
-DEFAULT_BASE_URL = "http://localhost:13000/anthropic"
+DEFAULT_BASE_URL = "http://127.0.0.1:14000"  # the standalone gateway, via a port-forward
 DEFAULT_MODEL = "claude-haiku-5-5"
 
 
@@ -72,7 +72,9 @@ def ask(client: anthropic.Anthropic, prompt: str, model: str = DEFAULT_MODEL) ->
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--agent", default=os.environ.get("AGENT", "llm-agent"))
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="pinned to Haiku by the gateway")
+    parser.add_argument(
+        "--model", default=DEFAULT_MODEL, help="the gateway serves claude-haiku-5-5 only"
+    )
     parser.add_argument("prompt", nargs="+")
     args = parser.parse_args(argv)
     session = session_id()

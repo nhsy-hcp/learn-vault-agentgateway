@@ -30,9 +30,13 @@ from agent_client.mint import mint
 from agent_client.session import SESSION_HEADER, session_id
 
 DEFAULT_GATEWAY_URL = "http://localhost:13000/mcp"
+DEFAULT_STANDALONE_URL = "http://127.0.0.1:14000/mcp"  # via a port-forward from the laptop
 
 
-def gateway_url() -> str:
+def gateway_url(gateway: str = "controller") -> str:
+    """MCP endpoint of the controller-managed gateway or of the standalone one."""
+    if gateway == "standalone":
+        return os.environ.get("STANDALONE_MCP_URL", DEFAULT_STANDALONE_URL)
     return os.environ.get("MCP_GATEWAY_URL", DEFAULT_GATEWAY_URL)
 
 
@@ -54,19 +58,24 @@ async def connect(
 
 
 async def list_tools(
-    token: str, mode: str = "auto", session: str | None = None
+    token: str, mode: str = "auto", session: str | None = None, url: str | None = None
 ) -> tuple[str, list[str]]:
-    async with connect(token, mode, session=session) as client:
+    async with connect(token, mode, url, session=session) as client:
         tools = await client.list_tools()
         return client.protocol_version, [t.name for t in tools.tools]
 
 
 async def call_tool(
-    token: str, name: str, arguments: dict[str, Any], mode: str = "auto", session: str | None = None
+    token: str,
+    name: str,
+    arguments: dict[str, Any],
+    mode: str = "auto",
+    session: str | None = None,
+    url: str | None = None,
 ):
     """Call one tool; a JSON-RPC error (e.g. a denied tool) is raised as MCPError."""
     error: MCPError | None = None
-    async with connect(token, mode, session=session) as client:
+    async with connect(token, mode, url, session=session) as client:
         try:
             return await client.call_tool(name, arguments)
         except MCPError as exc:
@@ -93,6 +102,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--agent", default=os.environ.get("AGENT", "reporting-agent"))
     parser.add_argument("--mode", default="auto", help="auto (2026-07-28) | legacy (handshake)")
+    parser.add_argument(
+        "--gateway",
+        choices=["controller", "standalone"],
+        default="controller",
+        help="controller-managed gateway (default) or the standalone one",
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="list the tools this agent may use")
     call = sub.add_parser("call", help="call a tool")
@@ -107,7 +122,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"agent": args.agent, "error": f"token exchange failed: {exc}"}))
         return 3
     if args.cmd == "list":
-        version, names = asyncio.run(list_tools(token, args.mode, session))
+        version, names = asyncio.run(
+            list_tools(token, args.mode, session, gateway_url(args.gateway))
+        )
         print(
             json.dumps(
                 {"agent": args.agent, "session": session, "protocol": version, "tools": names}

@@ -1,0 +1,10 @@
+# LLM (/) and MCP (/mcp) on one port. The admin port (UI) is loopback-only and not in the Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentgateway
+  namespace: agentgateway
+spec:
+  selector: {app.kubernetes.io/name: agentgateway-standalone}
+  ports:
+    - {name: gateway, port: 14000, targetPort: 14000}

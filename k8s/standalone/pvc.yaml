@@ -1,0 +1,13 @@
+# SQLite for the standalone gateway: request log (Analytics, Logs) and UI-made config (hybrid storage:
+# virtual keys, prices, budgets). local-path creates the directory 0777, so uid 10101 can write it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agentgateway-data
+  namespace: agentgateway
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi

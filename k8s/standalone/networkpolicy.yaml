@@ -1,0 +1,16 @@
+# Only the agent pods reach the standalone gateway (kubectl port-forward for `task ui` bypasses this).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentgateway-from-agents
+  namespace: agentgateway
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: agentgateway-standalone}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: agents}
+      ports:
+        - {port: 14000, protocol: TCP}
