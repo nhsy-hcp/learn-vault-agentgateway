@@ -26,8 +26,8 @@ config file `k8s/standalone/config.yaml`) for LLM (Claude Haiku, `role: llm` onl
   upstream; the MCP server exchanges it for a dynamic PostgreSQL user. Exceptions:
   - the upstream provider key `ANTHROPIC_API_KEY`: in `.env` and the Secret `agentgateway/anthropic-api-key`
     (`scripts/anthropic-secret.sh`, sent on stdin), read only by the standalone gateway. Agent pods must never hold it;
-  - the standalone UI login (`AGW_UI_PASSWORD` in `.env`, only its apr1 hash in the cluster) and the virtual API keys
-    a user may create in that UI (demo only; the LLM route accepts them next to Vault JWTs).
+  - the standalone UI login (`AGW_UI_PASSWORD` in `.env`, only its apr1 hash in the cluster). The standalone
+    gateway accepts Vault JWTs only; its UI's Virtual API Keys stay disabled.
 - Diagrams: flows are sequence diagrams (`docs/diagrams/sequence.py`); the architecture overview has no arrows.
 - Python 3.12 with uv: `app/` (MCP server) and `client/` (agent CLIs, e2e tests) are separate projects. Both use the
   `mcp` SDK 2.x and must keep MCP 2026-07-28 as the default protocol.
@@ -75,7 +75,7 @@ For the full list, run `task --list`.
 1. Run `task deps` first and stop if anything is missing. Scripts must run on macOS `/bin/bash` 3.2, so no
    associative arrays and no `mapfile`.
 2. Run tasks in order. If a step fails, stop and report rather than improvising changes.
-3. Use `localhost:8200` for Vault and `localhost:13000/mcp` for the controller gateway from the laptop (the standalone gateway is reached through `task ui` port-forwards), and
+3. Use `localhost:8200` for Vault and `localhost:13000/mcp` for the controller gateway from the laptop (`localhost:14000` for the standalone gateway, `localhost:16006/ui/` for its UI), and
    `kubectl exec vault-0` for Vault configuration.
 4. Vault must be unsealed and `config:oidc` done before `deploy:gateway` and `deploy:standalone` (both fetch the
    JWKS; the standalone gateway exits if it cannot).

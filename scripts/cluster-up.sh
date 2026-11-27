@@ -18,8 +18,10 @@ else
   echo "Creating cluster '${CLUSTER_NAME}' (${K3S_IMAGE})..."
   # --wait=false: Podman's journald log driver causes log-read failures during wait;
   # cluster-ready.sh is the readiness gate instead.
-  # Vault is exposed on localhost:8200 (NodePort 30820) and the agentgateway proxy on
-  # localhost:13000 (NodePort 30300), both bound to 127.0.0.1 so nothing is reachable from the LAN.
+  # Vault is exposed on localhost:8200 (NodePort 30820), the controller-managed agentgateway on
+  # localhost:13000 (NodePort 30300), and the standalone agentgateway's LLM/MCP port on localhost:14000
+  # (NodePort 31400) and admin UI on localhost:16006 (NodePort 31606), all bound to 127.0.0.1 so nothing is
+  # reachable from the LAN.
   # Podman occasionally fails k3d's log read during create; k3d rolls back, so retry once.
   for attempt in 1 2; do
     if k3d cluster create "${CLUSTER_NAME}" \
@@ -27,6 +29,8 @@ else
       --wait=false \
       --port 127.0.0.1:8200:30820@server:0 \
       --port 127.0.0.1:13000:30300@server:0 \
+      --port 127.0.0.1:14000:31400@server:0 \
+      --port 127.0.0.1:16006:31606@server:0 \
       --k3s-arg "--disable=traefik,servicelb@server:0"; then
       break
     fi

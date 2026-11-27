@@ -326,7 +326,7 @@ tasks:
       - scripts/deploy-standalone.sh
 
   ui:
-    desc: Open the standalone agentgateway's admin UI on localhost:16006 and copy its password to the clipboard; Ctrl-C to stop
+    desc: Open the standalone agentgateway's admin UI on localhost:16006 and copy its password to the clipboard
     preconditions: *k3d_context
     cmds:
       - scripts/ui.sh

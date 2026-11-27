@@ -11,7 +11,7 @@
 | `deploy:gateway` times out on a policy | Policy rejected (status under `.status.ancestors[].conditions`) | `kubectl describe agentgatewaypolicy -A` |
 | HTTP 406 from the gateway | Missing `Accept: application/json, text/event-stream` | Send both media types |
 | `-32020` header/body mismatch | `Mcp-Name` or `Mcp-Method` header differs from the JSON-RPC body | Let the SDK set the headers |
-| Port 8200 or 13000 already allocated | Another lab cluster is running | Stop it (`k3d cluster stop <name>`) |
+| Port 8200, 13000, 14000 or 16006 already allocated | Another lab cluster is running | Stop it (`k3d cluster stop <name>`) |
 | `test_bypass_without_jwt_401` fails to start its probe pod | Agent image not imported | `task build` |
 | MCP server logs `rejected request: …` after Vault was re-initialised | Tokens from the new Vault use a new key id; the server refetches the JWKS on an unknown `kid`, but the gateway may still hold the old JWKS | `task gateway:reload` |
 | `config:db-secret` fails with `auth/kubernetes/ missing` | Run out of order | `task config:oidc` first, then `task config:db-secret` |
@@ -24,6 +24,7 @@
 | LLM calls hang or fail with a connection error | The standalone gateway cannot reach api.anthropic.com | Check the laptop's internet access and the container runtime's proxy settings |
 | The standalone gateway pod restarts with `failed to load JWKS` | Vault is sealed or was re-initialised (after `task down` / `cluster:up`) | `task unseal:vault`, then `task gateway:reload` |
 | `task ui` login fails | The gateway reads the htpasswd hash at start-up | `task ui:password` (restarts it) |
-| Chat or MCP Playground fails with a CORS or network error | The page was not opened as http://localhost:16006, or port 14000 is not forwarded | Use `task ui` (it forwards both ports) |
+| Chat or MCP Playground fails with a CORS or network error | The page was not opened as http://localhost:16006 (CORS allows that origin only) | Open it with `task ui` |
 | The Playground answers 403 | The pasted token is not an llm JWT (chat) or has no tools (MCP) | `task token AGENT=llm-agent` for chat, `task token AGENT=orders-agent` for MCP |
 | MCP calls do not appear in the UI's Logs or Analytics | agentgateway records LLM requests only in its request log | See `task logs:standalone` |
+| `task ui` says localhost:16006 answers nothing | The cluster was created before the standalone gateway, so k3d has no 14000/16006 mappings | `task clean && task all` |

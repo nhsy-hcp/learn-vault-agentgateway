@@ -47,12 +47,10 @@ if echo "${out}" | jq -e '.status == 403' >/dev/null; then
 else
   err "reporting-agent on the LLM route: ${out}"; fail=1
 fi
-# The standalone admin UI: its own gateway with basic auth (port-forward, like task ui)
-kubectl port-forward -n agentgateway deploy/agentgateway 16007:8081 >/dev/null 2>&1 &
-pf=$!
+# The standalone admin UI: its own gateway with basic auth, on localhost:16006 (k3d port mapping)
 code=""
 for _ in $(seq 1 20); do
-  code="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:16007/ui/ || true)"
+  code="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:16006/ui/ || true)"
   [ "${code}" = "401" ] && break
   sleep 0.5
 done
@@ -60,9 +58,8 @@ done
 # curl on stdin (-K -), never as an argument.
 pw="$(grep -E '^(export )?AGW_UI_PASSWORD=' .env 2>/dev/null | tail -1 | cut -d= -f2- || true)"
 mode="$(printf 'user = "%s:%s"\n' "${AGW_UI_USER:-admin}" "${pw}" \
-  | curl -s -K - http://localhost:16007/api/runtime \
+  | curl -s -K - http://localhost:16006/api/runtime \
   | jq -r '.ui.gatewayMode + "/" + .ui.configStoreMode' 2>/dev/null || true)"
-kill "${pf}" 2>/dev/null || true
 if [ "${code}" = "401" ] && [ "${mode}" = "standalone/hybrid" ]; then
   log "ok    standalone UI: login required, runtime ${mode}"
 else

@@ -26,8 +26,8 @@ No agent may export orders in bulk: `list_orders` with `limit` over 50 is reject
 - To lint (optional): pre-commit, shellcheck, gitleaks, yamllint, hadolint and ruff. `task lint` checks them first.
 - To render the diagrams (optional): Graphviz (`task docs:diagrams`).
 
-Host ports: 8200 (Vault) and 13000 (controller-managed agentgateway, MCP). `task ui` adds localhost-only
-port-forwards 16006 (standalone UI) and 14000 (its LLM and MCP port).
+Host ports, all bound to 127.0.0.1: 8200 (Vault), 13000 (controller-managed agentgateway, MCP), 14000 (standalone
+agentgateway, LLM and MCP) and 16006 (standalone agentgateway admin UI).
 
 ## Quick start
 

@@ -467,25 +467,8 @@ def ui_login() -> tuple[str, str]:
 
 @pytest.fixture(scope="module")
 def standalone():
-    """Port-forwards to the standalone gateway: {"llm": LLM/MCP base URL, "ui": UI gateway URL}."""
-    gw, ui = (15100 + uuid.uuid4().int % 800 for _ in range(2))
-    proc = subprocess.Popen(
-        ["kubectl", "port-forward", "-n", SA_NS, "deploy/agentgateway", f"{gw}:14000", f"{ui}:8081"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )  # fmt: skip
-    urls = {"llm": f"http://127.0.0.1:{gw}", "ui": f"http://localhost:{ui}"}
-    try:
-        for _ in range(40):
-            try:
-                if httpx.get(f"{urls['ui']}/ui/", timeout=2).status_code == 401:
-                    break
-            except httpx.HTTPError:
-                pass
-            time.sleep(0.5)
-        yield urls
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
+    """The standalone gateway on the laptop (k3d port mappings): LLM/MCP base URL and UI gateway URL."""
+    return {"llm": "http://127.0.0.1:14000", "ui": "http://localhost:16006"}
 
 
 def llm_post(base: str, token: str | None, body: dict | None = None) -> httpx.Response:
@@ -506,9 +489,8 @@ def agent_cli_llm(agent: str, *prompt: str, session: str | None = None) -> tuple
 
 
 def test_llm_needs_credentials(standalone):
-    """S26: the LLM route needs a Vault JWT (or a UI virtual key): none gets 403, a bad one 401."""
-    resp = llm_post(standalone["llm"], None)
-    assert (resp.status_code, resp.text) == (403, "authorization failed")
+    """S26: the LLM route needs a Vault JWT (no API keys): none or a bad one gets 401."""
+    assert llm_post(standalone["llm"], None).status_code == 401
     assert llm_post(standalone["llm"], "not-a-jwt").status_code == 401
 
 

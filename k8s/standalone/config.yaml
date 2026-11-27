@@ -2,9 +2,8 @@
 # (`${VAR:-default}`), so never write a literal dollar sign here, not even in a comment. Changing it rolls
 # the pod (checksum annotation, scripts/deploy-standalone.sh).
 #
-# - Auth: Vault identity JWT (same issuer and audience as the controller gateway). LLM is permissive so keys
-#   created in the UI (Virtual API Keys) also work: a demo-only exception to the no-static-credentials rule.
-#   MCP stays strict: Vault JWT only.
+# - Auth: Vault identity JWT only (strict; same issuer and audience as the controller gateway), on LLM and
+#   MCP. No API keys: the UI's Virtual API Keys are not enabled (no llm.policies.apiKey).
 # - LLM: Anthropic, claude-haiku-5-5 is the only model (others are refused); only the Messages API and the OpenAI-format
 #   chat endpoint the UI's Chat Playground uses. The key comes from Secret agentgateway/anthropic-api-key.
 # - MCP: the orders MCP server with the same tool RBAC, guardrail and JWT passthrough as
@@ -31,7 +30,7 @@ data:
       logging:
         format: json
       standardAttributes:
-        user: coalesce(jwt.agent, apiKey.name, jwt.sub, null)
+        user: coalesce(jwt.agent, jwt.sub, null)
         group: request.agent.session
     frontendPolicies:
       accessLog:
@@ -41,7 +40,6 @@ data:
           agent: jwt.agent
           agent_role: jwt.role
           agent_sub: jwt.sub
-          api_key: apiKey.name
           mcp_method: mcp.methodName
           mcp_tool: mcp.tool.name
     gateways:
@@ -66,17 +64,14 @@ data:
           allowHeaders: ["*"]
           allowMethods: [GET, POST]
         jwtAuth:
-          mode: permissive
+          mode: strict
           issuer: http://vault.vault.svc.cluster.local:8200/v1/identity/oidc
           audiences: [mcp-gateway]
           jwks:
             url: http://vault.vault.svc.cluster.local:8200/v1/identity/oidc/.well-known/keys
-        apiKey:
-          mode: optional
-          keys: []
         authorization:
           rules:
-            - require: 'jwt.role == "llm" || has(apiKey.key)'
+            - require: 'jwt.role == "llm"'
             - require: 'request.path in ["/v1/messages", "/v1/messages/count_tokens", "/v1/chat/completions"]'
       providers:
         - name: anthropic

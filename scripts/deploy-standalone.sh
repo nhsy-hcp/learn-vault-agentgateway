@@ -14,6 +14,8 @@ NS="agentgateway"
 kubectl apply -f k8s/standalone/namespace.yaml >/dev/null
 scripts/ui-password.sh
 scripts/anthropic-secret.sh
+# Earlier revisions named the NetworkPolicy agentgateway-from-agents (agents namespace only)
+kubectl delete networkpolicy agentgateway-from-agents -n "${NS}" --ignore-not-found >/dev/null
 kubectl apply -f k8s/standalone/ >/dev/null
 # The MCP server must accept the standalone gateway too
 kubectl apply -f k8s/mcp-server/networkpolicy.yaml >/dev/null
