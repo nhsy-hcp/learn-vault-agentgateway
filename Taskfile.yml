@@ -320,7 +320,7 @@ tasks:
       - scripts/deploy-gateway.sh
 
   deploy:standalone:
-    desc: Deploy the standalone agentgateway (ns agentgateway) - LLM and MCP, with its full admin UI (task ui)
+    desc: Deploy the standalone agentgateway (ns agentgateway) - LLM and MCP, model price catalog, read-only admin UI (task ui); rolls it only when its inputs changed
     preconditions: *k3d_context
     cmds:
       - scripts/deploy-standalone.sh
@@ -344,13 +344,14 @@ tasks:
       - scripts/config-dump.sh {{.CLI_ARGS}}
 
   gateway:reload:
-    desc: Restart the agentgateway controller so it re-fetches Vault's JWKS (after Vault re-init)
+    desc: Restart the agentgateway controller and the standalone gateway so both re-fetch Vault's JWKS (after Vault re-init or unseal)
     preconditions: *k3d_context
     cmds:
+      # Both restarts first, so one failing rollout does not skip the other gateway. The standalone
+      # gateway loads the JWKS at start-up (and exits if Vault is unreachable).
       - kubectl rollout restart deploy/agentgateway -n agentgateway-system
-      - kubectl rollout status deploy/agentgateway -n agentgateway-system --timeout=3m
-      # The standalone gateway loads the JWKS at start-up (and exits if Vault is unreachable)
       - kubectl rollout restart deploy/agentgateway -n agentgateway
+      - kubectl rollout status deploy/agentgateway -n agentgateway-system --timeout=3m
       - kubectl rollout status deploy/agentgateway -n agentgateway --timeout=3m
 
   verify:

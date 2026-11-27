@@ -13,22 +13,14 @@ source "$(dirname "$0")/lib.sh"
 NS="agentgateway"
 SECRET="anthropic-api-key"
 
-# Earlier revisions kept the key for the controller gateway's LLM route
-kubectl delete secret "${SECRET}" -n agentgateway-system --ignore-not-found >/dev/null 2>&1 || true
-
+# The gateway reads the key at start-up: roll it only if the Secret changed (no-op otherwise)
 restart() {
-  if kubectl get deploy/agentgateway -n "${NS}" >/dev/null 2>&1; then
-    kubectl rollout restart deploy/agentgateway -n "${NS}" >/dev/null
-    kubectl rollout status deploy/agentgateway -n "${NS}" --timeout=3m >/dev/null
-    log "Restarted the standalone gateway to load the key"
-  fi
+  [ "${NO_RESTART:-}" = "1" ] || scripts/restart-standalone.sh
 }
 
 if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
-  if kubectl get secret "${SECRET}" -n "${NS}" >/dev/null 2>&1; then
-    kubectl delete secret "${SECRET}" -n "${NS}" >/dev/null
-    restart
-  fi
+  kubectl delete secret "${SECRET}" -n "${NS}" --ignore-not-found >/dev/null
+  restart
   log "ANTHROPIC_API_KEY not set in .env - no Secret ${NS}/${SECRET} (live LLM calls get 401)"
   exit 0
 fi
@@ -44,11 +36,9 @@ case "${ANTHROPIC_API_KEY}" in
 esac
 
 kubectl create namespace "${NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-before="$(kubectl get secret "${SECRET}" -n "${NS}" -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || true)"
 printf '%s' "${ANTHROPIC_API_KEY}" \
   | kubectl create secret generic "${SECRET}" -n "${NS}" --from-file=ANTHROPIC_API_KEY=/dev/stdin \
     --dry-run=client -o yaml \
   | kubectl apply -f - >/dev/null
-after="$(kubectl get secret "${SECRET}" -n "${NS}" -o jsonpath='{.metadata.resourceVersion}')"
 log "Secret ${NS}/${SECRET} written from ANTHROPIC_API_KEY"
-[ "${before}" = "${after}" ] || restart
+restart

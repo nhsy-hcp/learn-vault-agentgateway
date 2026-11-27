@@ -49,11 +49,14 @@ spec:
             capabilities: {drop: ["ALL"]}
           volumeMounts:
             - {name: config, mountPath: /etc/agentgateway, readOnly: true}
+            - {name: catalog, mountPath: /etc/agentgateway/catalog, readOnly: true}
             - {name: data, mountPath: /var/lib/agentgateway}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: config
           configMap: {name: agentgateway-config}
+        - name: catalog
+          configMap: {name: agentgateway-model-catalog}
         - name: data
           persistentVolumeClaim: {claimName: agentgateway-data}
         - name: tmp

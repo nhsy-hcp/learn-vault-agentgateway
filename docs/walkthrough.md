@@ -106,20 +106,20 @@ Playgrounds call to localhost:14000, both bound to 127.0.0.1.
 | LLM → Models, Providers | `claude-haiku-5-5`, the only model; the Anthropic provider |
 | LLM → Analytics | Tokens, cost or requests over time, grouped by model, **User** (the agent) or **Group** (the agent session, `x-agent-session-id`) |
 | LLM → Logs | Every LLM call with prompt, response, tokens, cost and duration (`frontendPolicies.accessLog.database.llm: full`) |
-| LLM → Costs | The model price catalog |
+| LLM → Costs | The model prices: the `anthropic` part of agentgateway's v1.7.0 catalog, shipped as `k8s/standalone/catalog/model-catalog.json` and listed in `config.modelCatalog`; costs in Analytics and Logs use it |
 | LLM → Chat Playground | Chat with Haiku; paste `task token AGENT=llm-agent` as the Bearer token |
 | MCP → Servers, Playground | The orders server; list and call tools with `task token AGENT=orders-agent` as the Bearer token |
 
-UI edits (prices, models) are stored in the gateway's SQLite database on the PVC (`config.storage.mode: hybrid`);
-they cannot override what the file defines, so the JWT and RBAC policies stay in place. Only LLM requests are in
-the request log: MCP calls are in `task logs:standalone`.
-
 Things to know about the UI:
-- **No Virtual API Keys.** The page is shown but keys are not enabled (no `llm.policies.apiKey` in the file), so
-  the gateway accepts Vault JWTs only. Enabling keys in the UI would add a database policy that can lock out the
-  JWT-only agents: leave it off.
-- **Spend from the UI.** The Playground uses the gateway's Anthropic key, and a model added in the UI (such as a
-  larger Claude) is served too. The UI is reachable only from this laptop.
+- **Read-only.** `config.storage.mode: readOnly`: the UI shows the config but cannot change it (edits get
+  `403 UI is configured as read-only`). The file is the only source, so Haiku stays the only model and the JWT
+  and RBAC policies cannot be changed from the UI.
+- **No Virtual API Keys.** The page is shown but keys are not enabled; the gateway accepts Vault JWTs only.
+- **Spend from the UI.** The Chat Playground uses the gateway's Anthropic key. The UI is reachable only from this
+  laptop (and the NetworkPolicy keeps pods away from its port).
+- **Request log.** The SQLite database on the PVC holds LLM requests only; MCP calls are in `task logs:standalone`.
+- **Costs → Refresh base costs** downloads a newer catalog from GitHub and cannot write a read-only config. To change
+  prices, edit `k8s/standalone/catalog/model-catalog.json` (see its README) and run `task deploy:standalone`.
 
 ## The database
 

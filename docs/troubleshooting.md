@@ -28,3 +28,5 @@
 | The Playground answers 403 | The pasted token is not an llm JWT (chat) or has no tools (MCP) | `task token AGENT=llm-agent` for chat, `task token AGENT=orders-agent` for MCP |
 | MCP calls do not appear in the UI's Logs or Analytics | agentgateway records LLM requests only in its request log | See `task logs:standalone` |
 | `task ui` says localhost:16006 answers nothing | The cluster was created before the standalone gateway, so k3d has no 14000/16006 mappings | `task clean && task all` |
+| The UI's Costs page shows no prices, or "Refresh base costs" fails | The refresh downloads from GitHub and cannot write a read-only config | Prices come from `k8s/standalone/catalog/model-catalog.json`; edit it and run `task deploy:standalone` |
+| A UI change fails with `403 UI is configured as read-only` | The standalone UI is read-only on purpose (`config.storage.mode: readOnly`) | Change `k8s/standalone/config.yaml` and run `task deploy:standalone` |

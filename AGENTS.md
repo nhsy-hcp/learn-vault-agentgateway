@@ -42,7 +42,7 @@ config file `k8s/standalone/config.yaml`) for LLM (Claude Haiku, `role: llm` onl
 | `Taskfile.yml` | All tasks; version pins at the top |
 | `scripts/` | Bash helpers invoked from the Taskfile |
 | `vault/` | Vault Helm values, policies, `agents.txt` (agent to gateway role), PostgreSQL manifest and bootstrap SQL |
-| `k8s/` | Gateway, policies, MCP backend and route, NetworkPolicy, agent ServiceAccounts; `k8s/standalone/` the standalone agentgateway (config, Deployment, PVC, Service, NetworkPolicy) |
+| `k8s/` | Gateway, policies, MCP backend and route, NetworkPolicy, agent ServiceAccounts; `k8s/standalone/` the standalone agentgateway (config, Deployment, PVC, Service, NetworkPolicy; `catalog/` its model price catalog) |
 | `templates/` | MCP server and agent Deployments rendered with `envsubst` |
 | `app/`, `client/` | MCP server; agent CLIs (`agent-client` for MCP, `agent-llm` for Claude) with unit and e2e tests |
 | `docs/` | Walkthrough, troubleshooting, diagram sources (`docs/diagrams`) and rendered images |

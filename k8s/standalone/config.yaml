@@ -25,8 +25,11 @@ data:
       readinessAddr: 0.0.0.0:15021
       database:
         url: sqlite:///var/lib/agentgateway/agentgateway.db
+      # Model prices for cost attribution and the UI's Costs page (k8s/standalone/catalog/model-catalog.json)
+      modelCatalog:
+        - file: /etc/agentgateway/catalog/model-catalog.json
       storage:
-        mode: hybrid
+        mode: readOnly # the UI shows config but cannot change it: the file is the only source
       logging:
         format: json
       standardAttributes:
@@ -39,6 +42,7 @@ data:
         add:
           agent: jwt.agent
           agent_role: jwt.role
+          session: request.agent.session
           agent_sub: jwt.sub
           mcp_method: mcp.methodName
           mcp_tool: mcp.tool.name

@@ -14,9 +14,6 @@ NS="mcp"
 
 kubectl create namespace "${NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
-# Earlier lab revisions used a static upstream API key; remove it if present
-kubectl delete secret mcp-upstream-key -n "${NS}" --ignore-not-found >/dev/null
-
 existed=false
 kubectl get deploy/mcp-server -n "${NS}" >/dev/null 2>&1 && existed=true
 

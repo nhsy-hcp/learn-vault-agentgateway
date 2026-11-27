@@ -12,7 +12,7 @@ case "${1:-}" in
   *) echo "Usage: $0 [--lint]" >&2; exit 2 ;;
 esac
 
-REQUIRED=(kubectl helm k3d jq task uv envsubst openssl curl)
+REQUIRED=(kubectl helm k3d jq task uv envsubst openssl curl shasum)
 LINT=(pre-commit shellcheck gitleaks yamllint hadolint ruff)
 missing=()
 optional_missing=()

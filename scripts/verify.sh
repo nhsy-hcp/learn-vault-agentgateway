@@ -57,13 +57,14 @@ done
 # The password may have been generated during this run (after task loaded .env): read the file. It goes to
 # curl on stdin (-K -), never as an argument.
 pw="$(grep -E '^(export )?AGW_UI_PASSWORD=' .env 2>/dev/null | tail -1 | cut -d= -f2- || true)"
+pw="${pw#[\"\']}"; pw="${pw%[\"\']}" # dotenv-style optional quotes, as task reads them
 mode="$(printf 'user = "%s:%s"\n' "${AGW_UI_USER:-admin}" "${pw}" \
   | curl -s -K - http://localhost:16006/api/runtime \
   | jq -r '.ui.gatewayMode + "/" + .ui.configStoreMode' 2>/dev/null || true)"
-if [ "${code}" = "401" ] && [ "${mode}" = "standalone/hybrid" ]; then
+if [ "${code}" = "401" ] && [ "${mode}" = "standalone/readOnly" ]; then
   log "ok    standalone UI: login required, runtime ${mode}"
 else
-  err "standalone UI: without login ${code:-none} (want 401), runtime ${mode:-none} (want standalone/hybrid)"; fail=1
+  err "standalone UI: without login ${code:-none} (want 401), runtime ${mode:-none} (want standalone/readOnly)"; fail=1
 fi
 
 [ "${fail}" -eq 0 ] && log "verify passed" || { err "verify failed"; exit 1; }

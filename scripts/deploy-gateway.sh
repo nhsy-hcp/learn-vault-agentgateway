@@ -16,14 +16,6 @@ kubectl get deploy/mcp-server -n mcp >/dev/null 2>&1 \
 
 kubectl create namespace "${GW_NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl apply -f k8s/gateway/
-# Earlier lab revisions exposed the admin UI (a Gateway API route, then a UI gateway with basic auth);
-# remove what is left of them
-kubectl delete agentgatewaypolicy/agentgateway-ui httproute/agentgateway-ui \
-  agentgatewaybackend/agentgateway-admin secret/agentgateway-ui-htpasswd -n "${GW_NS}" \
-  --ignore-not-found >/dev/null
-# ... and served the LLM route here (now on the standalone gateway)
-kubectl delete httproute/anthropic agentgatewaybackend/anthropic agentgatewaypolicy/anthropic-rbac \
-  agentgatewaypolicy/anthropic-backend secret/anthropic-api-key -n "${GW_NS}" --ignore-not-found >/dev/null
 kubectl apply -f k8s/mcp-server/backend.yaml -f k8s/mcp-server/route.yaml \
   -f k8s/mcp-server/policy-backend.yaml
 

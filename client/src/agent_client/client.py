@@ -30,7 +30,7 @@ from agent_client.mint import mint
 from agent_client.session import SESSION_HEADER, session_id
 
 DEFAULT_GATEWAY_URL = "http://localhost:13000/mcp"
-DEFAULT_STANDALONE_URL = "http://127.0.0.1:14000/mcp"  # via a port-forward from the laptop
+DEFAULT_STANDALONE_URL = "http://127.0.0.1:14000/mcp"  # k3d maps it to the laptop
 
 
 def gateway_url(gateway: str = "controller") -> str:
@@ -133,7 +133,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         result = asyncio.run(
-            call_tool(token, args.tool, _parse_args(args.args), args.mode, session)
+            call_tool(
+                token,
+                args.tool,
+                _parse_args(args.args),
+                args.mode,
+                session,
+                url=gateway_url(args.gateway),
+            )
         )
     except MCPError as err:
         print(

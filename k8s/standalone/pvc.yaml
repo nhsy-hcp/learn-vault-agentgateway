@@ -1,5 +1,5 @@
-# SQLite for the standalone gateway: request log (Analytics, Logs) and UI-made config (hybrid storage:
-# virtual keys, prices, budgets). local-path creates the directory 0777, so uid 10101 can write it.
+# SQLite for the standalone gateway's request log (Analytics, Logs, with prompts). The UI is read-only, so
+# no config lives here. local-path creates the directory 0777, so uid 10101 can write it.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

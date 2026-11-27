@@ -74,7 +74,7 @@ jobs:
             echo "## Debug: CI failure"
             echo '### Pods'; echo '```'; kubectl get pods -A || true; echo '```'
             echo '### Vault'; echo '```'; kubectl logs vault-0 -n vault --tail=200 || true; echo '```'
-            for ns in agentgateway-system mcp agents postgres; do
+            for ns in agentgateway-system agentgateway mcp agents postgres; do
               echo "### ${ns}"; echo '```'
               kubectl get pods,events -n "${ns}" || true
               kubectl logs -n "${ns}" --all-containers --prefix -l "app.kubernetes.io/name" --tail=50 || true
