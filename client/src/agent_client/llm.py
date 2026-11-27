@@ -21,6 +21,7 @@ import anthropic
 import httpx
 
 from agent_client.mint import mint
+from agent_client.session import SESSION_HEADER, session_id
 
 DEFAULT_BASE_URL = "http://localhost:13000/anthropic"
 DEFAULT_MODEL = "claude-haiku-5-5"
@@ -30,14 +31,22 @@ def base_url() -> str:
     return os.environ.get("ANTHROPIC_BASE_URL", DEFAULT_BASE_URL)
 
 
-def make_client(token: str, url: str | None = None, **kwargs: Any) -> anthropic.Anthropic:
-    """An Anthropic client that authenticates with the Vault JWT only.
+def make_client(
+    token: str, url: str | None = None, session: str | None = None, **kwargs: Any
+) -> anthropic.Anthropic:
+    """An Anthropic client that authenticates with the Vault JWT only (and sends the session id).
 
     Passing `auth_token` explicitly stops the SDK reading ANTHROPIC_API_KEY or any other credential
     from the environment, so a real key on the laptop is never sent to the gateway.
     """
+    headers = {SESSION_HEADER: session} if session else None
     return anthropic.Anthropic(
-        base_url=url or base_url(), auth_token=token, max_retries=0, timeout=60, **kwargs
+        base_url=url or base_url(),
+        auth_token=token,
+        max_retries=0,
+        timeout=60,
+        default_headers=headers,
+        **kwargs,
     )
 
 
@@ -66,7 +75,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default=DEFAULT_MODEL, help="pinned to Haiku by the gateway")
     parser.add_argument("prompt", nargs="+")
     args = parser.parse_args(argv)
-    out: dict[str, Any] = {"agent": args.agent}
+    session = session_id()
+    out: dict[str, Any] = {"agent": args.agent, "session": session}
 
     try:
         token = mint(args.agent)
@@ -75,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
 
     try:
-        with make_client(token) as client:
+        with make_client(token, session=session) as client:
             out |= ask(client, " ".join(args.prompt), args.model)
     except anthropic.APIStatusError as exc:
         # 401: no or invalid JWT, 403: role is not llm (both from the gateway); others from upstream

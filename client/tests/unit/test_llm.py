@@ -18,9 +18,9 @@ REPLY = {
 }
 
 
-def _client(handler, token="vault-jwt"):
+def _client(handler, token="vault-jwt", session=None):
     http = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler))
-    return llm.make_client(token, url="http://gateway/anthropic", http_client=http)
+    return llm.make_client(token, url="http://gateway/anthropic", session=session, http_client=http)
 
 
 def test_ask_sends_only_the_vault_jwt(monkeypatch):
@@ -68,8 +68,9 @@ def test_main_reports_denial(monkeypatch, capsys):
     monkeypatch.setattr(
         llm,
         "make_client",
-        lambda token: real(
+        lambda token, session=None: real(
             token,
+            session=session,
             url="http://gateway/anthropic",
             http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)),
         ),
@@ -78,3 +79,15 @@ def test_main_reports_denial(monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["agent"] == "orders-agent"
     assert out["status"] == 403
+
+
+def test_ask_sends_the_session_header():
+    seen = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=REPLY)
+
+    with _client(handler, session="run-1234abcd") as client:
+        llm.ask(client, "hi")
+    assert seen[0].headers["x-agent-session-id"] == "run-1234abcd"
