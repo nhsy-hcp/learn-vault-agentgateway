@@ -96,8 +96,8 @@ def client_ns(title: str) -> Cluster:
     return group(title, BLUE, BLUE_FILL)
 
 
-def gateway_ns(title: str = "agentgateway-system") -> Cluster:
-    """agentgateway proxy and controller."""
+def gateway_ns(title: str = "gateway") -> Cluster:
+    """agentgateway (standalone mode)."""
     return group(title, GREEN, GREEN_FILL)
 
 

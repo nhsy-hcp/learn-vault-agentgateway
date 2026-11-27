@@ -2,16 +2,18 @@
 # (`${VAR:-default}`), so never write a literal dollar sign here, not even in a comment. Changing it rolls
 # the pod (checksum annotation, scripts/deploy-gateway.sh).
 #
-# - Auth: Vault identity JWT only (strict; same issuer and audience as the controller gateway), on LLM and
+# - Auth: Vault identity JWT only (strict; issuer Vault identity OIDC, audience mcp-gateway), on LLM and
 #   MCP. No API keys: the UI's Virtual API Keys are not enabled (no llm.policies.apiKey).
 # - LLM: Anthropic, claude-haiku-5-5 is the only model (others are refused); only the Messages API and the OpenAI-format
 #   chat endpoint the UI's Chat Playground uses. The key comes from Secret gateway/anthropic-api-key.
-# - MCP: the orders MCP server with the same tool RBAC, guardrail and JWT passthrough as
-#   k8s/mcp-server/policy-backend.yaml.
+# - MCP: the orders MCP server with per-tool RBAC by role, a bulk-export guardrail and JWT passthrough (the
+#   server verifies the JWT again).
 # - Request log: SQLite on the PVC, with prompts and responses (frontendPolicies.accessLog.database.llm).
 #   User = the agent, Group = the agent session (x-agent-session-id).
-# - One port, 13000: LLM (/v1/*), MCP (/mcp) and the admin UI (/ui, basic auth, `task ui`). The UI and its
-#   Playgrounds are on the same origin as the gateway, so no CORS. The admin port 127.0.0.1:15000 stays
+# - One port, 13000: LLM (/v1/*), MCP (/mcp) and the admin UI (/ui and its /api, basic auth, `task ui`).
+#   The UI and its Playgrounds are on the same origin as the gateway, so no CORS. The UI only answers the
+#   laptop: k3d's NodePort traffic reaches the pod from the node bridge 10.42.0.1 (single-node k3s), agent
+#   pods from their own addresses, so they cannot try the login. The admin port 127.0.0.1:15000 stays
 #   loopback-only.
 apiVersion: v1
 kind: ConfigMap
@@ -60,6 +62,9 @@ data:
           htpasswd: ${UI_HTPASSWD}
           realm: agentgateway-ui
           mode: strict
+        authorization:
+          rules:
+            - require: 'source.address == "10.42.0.1"'
     llm:
       gateways: default
       policies:

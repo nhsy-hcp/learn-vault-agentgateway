@@ -1,4 +1,4 @@
-"""End-to-end scenarios S1-S35 on the running lab; `task demo:<group>` runs one group verbosely."""
+"""End-to-end scenarios S1-S36 on the running lab; `task demo:<group>` runs one group verbosely."""
 
 from __future__ import annotations
 
@@ -422,6 +422,7 @@ MESSAGE = {
     "messages": [{"role": "user", "content": "Reply with the single word: pong"}],
 }
 SA_NS = GATEWAY["ns"]
+BASE_URL = "http://localhost:13000"
 
 
 def has_anthropic_key() -> bool:
@@ -448,9 +449,9 @@ def ui_login() -> tuple[str, str]:
 
 
 @pytest.fixture(scope="module")
-def standalone():
-    """agentgateway on the laptop (k3d port mapping): LLM and UI share one base URL."""
-    return {"llm": "http://127.0.0.1:13000", "ui": "http://localhost:13000"}
+def gw():
+    """agentgateway on the laptop (k3d port mapping): LLM, MCP and the UI share one base URL."""
+    return {"llm": BASE_URL, "ui": BASE_URL}
 
 
 def llm_post(base: str, token: str | None, body: dict | None = None) -> httpx.Response:
@@ -470,16 +471,16 @@ def agent_cli_llm(agent: str, *prompt: str, session: str | None = None) -> tuple
     return out.returncode, json.loads(out.stdout.strip().splitlines()[-1])
 
 
-def test_llm_needs_credentials(standalone):
+def test_llm_needs_credentials(gw):
     """S26: the LLM route needs a Vault JWT (no API keys): none or a bad one gets 401."""
-    assert llm_post(standalone["llm"], None).status_code == 401
-    assert llm_post(standalone["llm"], "not-a-jwt").status_code == 401
+    assert llm_post(gw["llm"], None).status_code == 401
+    assert llm_post(gw["llm"], "not-a-jwt").status_code == 401
 
 
-def test_llm_wrong_role_403(standalone, reporting_token, orders_token):
+def test_llm_wrong_role_403(gw, reporting_token, orders_token):
     """S27: valid JWTs whose role is not llm (reader, operator) are refused by the gateway."""
     for token in (reporting_token, orders_token):
-        resp = llm_post(standalone["llm"], token)
+        resp = llm_post(gw["llm"], token)
         assert (resp.status_code, resp.text) == (403, "authorization failed")
     rc, out = agent_cli_llm("orders-agent")
     assert (rc, out["status"]) == (2, 403)
@@ -493,12 +494,12 @@ def test_llm_agent_has_no_mcp_tools(llm_token):
 
 
 @needs_key
-def test_llm_agent_pod_gets_haiku_reply(standalone, llm_token):
+def test_llm_agent_pod_gets_haiku_reply(gw, llm_token):
     """S29: llm-agent gets a Haiku reply; any other model is refused (Haiku is the only model)."""
     rc, out = agent_cli_llm("llm-agent")
     assert (rc, out["model"], out["stop_reason"]) == (0, "claude-haiku-5-5", "end_turn")
     assert out["text"].strip()
-    resp = llm_post(standalone["llm"], llm_token, MESSAGE | {"model": "claude-opus-5-5"})
+    resp = llm_post(gw["llm"], llm_token, MESSAGE | {"model": "claude-opus-5-5"})
     assert resp.status_code == 404
     assert resp.json()["error"]["code"] == "model_not_found"
 
@@ -517,7 +518,7 @@ def test_llm_key_never_reaches_agents():
 
 
 def _llm_calls(max_tokens: int) -> list[dict]:
-    logs = kubectl("logs", "-n", SA_NS, "deploy/agentgateway", "--tail=2000")
+    logs = kubectl("logs", "-n", SA_NS, f"deploy/{GATEWAY['deploy']}", "--tail=2000")
     entries = [json.loads(ln) for ln in logs.stdout.splitlines() if ln.startswith("{")]
     return [
         e
@@ -526,11 +527,11 @@ def _llm_calls(max_tokens: int) -> list[dict]:
     ]
 
 
-def test_llm_access_log_has_agent_and_model(standalone, llm_token):
+def test_llm_access_log_has_agent_and_model(gw, llm_token):
     """S31: the access log names the agent and role of an LLM call (with a key: model, tokens)."""
     # A max_tokens value no other test uses marks this request's log line (no clock comparison)
     marker = 100 + uuid.uuid4().int % 900
-    resp = llm_post(standalone["llm"], llm_token, MESSAGE | {"max_tokens": marker})
+    resp = llm_post(gw["llm"], llm_token, MESSAGE | {"max_tokens": marker})
     assert resp.status_code == (200 if has_anthropic_key() else 401)
     deadline = time.time() + 30
     while time.time() < deadline:
@@ -547,11 +548,11 @@ def test_llm_access_log_has_agent_and_model(standalone, llm_token):
     pytest.fail("no access-log entry for the llm-agent call")
 
 
-def test_llm_only_messages_api_routed(standalone, llm_token):
+def test_llm_only_messages_api_routed(gw, llm_token):
     """S32: other Anthropic endpoints are refused, so batches cannot ask for other models."""
     headers = {"authorization": f"Bearer {llm_token}", "anthropic-version": "2023-06-01"}
     for path in ("/v1/models", "/v1/messages/batches", "/v1/files"):
-        resp = httpx.get(f"{standalone['llm']}{path}", headers=headers, timeout=15)
+        resp = httpx.get(f"{gw['llm']}{path}", headers=headers, timeout=15)
         assert resp.status_code == 403, path
 
 
@@ -566,7 +567,7 @@ def session_cli(agent: str, session: str, *args: str) -> tuple[int, dict]:
 
 def gateway_mcp_calls(session: str) -> list[dict]:
     """The gateway's access-log lines for one session (proves the calls went through it)."""
-    logs = kubectl("logs", "-n", SA_NS, "deploy/agentgateway", "--tail=2000")
+    logs = kubectl("logs", "-n", SA_NS, f"deploy/{GATEWAY['deploy']}", "--tail=2000")
     entries = [json.loads(ln) for ln in logs.stdout.splitlines() if ln.startswith("{")]
     return [e for e in entries if e.get("session") == session]
 
@@ -595,9 +596,9 @@ def test_gateway_logs_mcp_calls_with_policies():
     assert tools == {"cancel_order", "list_orders"}
 
 
-def test_gateway_ui_login_and_models(standalone):
+def test_gateway_ui_login_and_models(gw):
     """S34: the admin UI needs its login, runs in standalone mode, read-only, and lists the Haiku model."""
-    ui = standalone["ui"]
+    ui = gw["ui"]
     assert httpx.get(f"{ui}/ui/", timeout=10).status_code == 401
     assert httpx.get(f"{ui}/ui/", auth=("admin", "wrong"), timeout=10).status_code == 401
     auth = ui_login()
@@ -611,7 +612,7 @@ def test_gateway_ui_login_and_models(standalone):
     assert "claude-haiku-5-5" in effective.text
 
 
-def test_gateway_analytics_by_agent_and_session(standalone):
+def test_gateway_analytics_by_agent_and_session(gw):
     """S35: an llm-agent run shows in the UI's analytics under its agent and session, with its prompt."""
     session = f"e2e-{uuid.uuid4().hex[:12]}"
     rc, out = agent_cli_llm("llm-agent", session=session)
@@ -629,7 +630,7 @@ def test_gateway_analytics_by_agent_and_session(standalone):
     deadline = time.time() + 30
     while time.time() < deadline and not groups:
         resp = httpx.post(
-            f"{standalone['ui']}/api/logs/analytics/summary", json=body, auth=auth, timeout=15
+            f"{gw['ui']}/api/logs/analytics/summary", json=body, auth=auth, timeout=15
         )
         assert resp.status_code == 200
         groups = resp.json()["groups"]
@@ -643,8 +644,45 @@ def test_gateway_analytics_by_agent_and_session(standalone):
         assert group["cost"] > 0
     # frontendPolicies.accessLog.database.llm: full keeps the prompt for the Logs page
     logs = httpx.post(
-        f"{standalone['ui']}/api/logs/search",
+        f"{gw['ui']}/api/logs/search",
         json={"filters": {"attributes": {"agentgateway.session": [session]}}},
         auth=auth, timeout=15,
     ).json()["logs"]  # fmt: skip
     assert logs and "pong" in (logs[0]["promptPreview"] or "")
+
+
+def pod_get(agent: str, path: str, password: str | None = None) -> str:
+    """HTTP status of a GET from inside an agent pod to the gateway (password on stdin)."""
+    code = (
+        "import sys,base64,urllib.request as u\n"
+        "pw=sys.stdin.read(); h={}\n"
+        "if pw: h['Authorization']='Basic '+base64.b64encode(('admin:'+pw).encode()).decode()\n"
+        "try: print(u.urlopen(u.Request(sys.argv[1],headers=h),timeout=10).status)\n"
+        "except Exception as e: print(getattr(e,'code',None) or 'error')"
+    )
+    out = subprocess.run(
+        ["kubectl", "exec", "-i", "-n", "agents", f"deploy/{agent}", "--", "python", "-c", code,
+         f"http://agentgateway.{SA_NS}.svc.cluster.local:13000{path}"],
+        input=password or "", capture_output=True, text=True, check=False, timeout=60,
+    )  # fmt: skip
+    return out.stdout.strip()
+
+
+def test_gateway_one_port_keeps_ui_and_traffic_apart(llm_token):
+    """S36: one port, separate auth: the UI only answers the laptop, a JWT does not open it, the UI
+    login does not open LLM or MCP, and the admin API (/config_dump) is not reachable."""
+    auth = ui_login()
+    # A Vault JWT is not a UI login; a UI login is not a Vault JWT
+    jwt = {"authorization": f"Bearer {llm_token}"}
+    assert httpx.get(f"{BASE_URL}/api/runtime", headers=jwt, timeout=10).status_code == 401
+    assert (
+        httpx.post(f"{BASE_URL}/v1/messages", json=MESSAGE, auth=auth, timeout=10).status_code
+        == 401
+    )
+    basic = "Basic " + base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
+    assert rpc(None, "server/discover", headers={"authorization": basic}).status_code == 401
+    # The admin endpoints stay on the pod's loopback: on 13000 they fall to the LLM route (JWT required)
+    assert httpx.get(f"{BASE_URL}/config_dump", auth=auth, timeout=10).status_code == 401
+    # From an agent pod the UI refuses even the right password (source is not the laptop)
+    assert pod_get("reporting-agent", "/api/runtime", auth[1]) == "403"
+    assert pod_get("reporting-agent", "/ui/") == "401"

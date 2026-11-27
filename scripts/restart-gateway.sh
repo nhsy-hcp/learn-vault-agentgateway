@@ -10,7 +10,12 @@ set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
 NS="gateway"
-kubectl get deploy/agentgateway -n "${NS}" >/dev/null 2>&1 || exit 0
+if ! kubectl get deploy/agentgateway -n "${NS}" >/dev/null 2>&1; then
+  # Not deployed yet: nothing to roll (task ui:password / config:anthropic before task all), unless the
+  # caller just applied it (deploy-gateway.sh sets REQUIRE=1)
+  [ "${REQUIRE:-}" = "1" ] && { err "deploy/agentgateway missing in namespace ${NS}"; exit 1; }
+  exit 0
+fi
 
 versions=""
 for s in agentgateway-ui-htpasswd anthropic-api-key; do
@@ -23,6 +28,6 @@ current="$(kubectl get deploy/agentgateway -n "${NS}" \
 if [ "${checksum}" != "${current}" ]; then
   kubectl patch deploy/agentgateway -n "${NS}" --type merge \
     -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"lab/inputs-checksum\":\"${checksum}\"}}}}}" >/dev/null
-  log "Standalone gateway config or Secrets changed: rolling it"
+  log "Gateway config or Secrets changed: rolling it"
 fi
 kubectl rollout status deploy/agentgateway -n "${NS}" --timeout=3m >/dev/null

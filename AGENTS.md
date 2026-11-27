@@ -7,10 +7,9 @@ Rules and orientation for AI agents working in this repository.
 A local lab (learn-vault-agentgateway) showing agentgateway v1.7.0 enforcing JWT auth, per-tool RBAC and a
 guardrail on MCP 2026-07-28 in front of an orders MCP server. Agent JWTs are minted by Vault
 identity OIDC in exchange for each pod's Kubernetes ServiceAccount token; the server's PostgreSQL user is a Vault
-dynamic credential fetched the same way. agentgateway runs in standalone mode (namespace `agentgateway`, config
-file `k8s/standalone/config.yaml`) for LLM (Claude Haiku, `role: llm` only) and MCP, with its full admin UI
-(`task ui`). `CONTROLLER=true` (env or `.env`) also deploys agentgateway in Kubernetes controller mode (Gateway API
-resources, `k8s/gateway/`, MCP on localhost:13000); `verify`, e2e and `agent-client` use it when present. The walkthrough is `docs/walkthrough.md`.
+dynamic credential fetched the same way. agentgateway runs in standalone mode (namespace `gateway`, config file
+`k8s/gateway/config.yaml`, no Kubernetes controller or CRDs) on one port, 13000, for MCP, LLM (Claude Haiku,
+`role: llm` only) and its read-only admin UI (`task ui`). The walkthrough is `docs/walkthrough.md`.
 
 ## Rules
 
@@ -25,10 +24,10 @@ resources, `k8s/gateway/`, MCP on localhost:13000); `verify`, e2e and `agent-cli
 - No static credentials: no AppRole, API keys, Vault Proxy or long-lived tokens. Pods authenticate only with their
   projected ServiceAccount token (aud `vault`): agents exchange it for a short-lived JWT, which the gateway passes
   upstream; the MCP server exchanges it for a dynamic PostgreSQL user. Exceptions:
-  - the upstream provider key `ANTHROPIC_API_KEY`: in `.env` and the Secret `agentgateway/anthropic-api-key`
-    (`scripts/anthropic-secret.sh`, sent on stdin), read only by the standalone gateway. Agent pods must never hold it;
-  - the standalone UI login (`AGW_UI_PASSWORD` in `.env`, only its apr1 hash in the cluster). The standalone
-    gateway accepts Vault JWTs only; its UI's Virtual API Keys stay disabled.
+  - the upstream provider key `ANTHROPIC_API_KEY`: in `.env` and the Secret `gateway/anthropic-api-key`
+    (`scripts/anthropic-secret.sh`, sent on stdin), read only by the gateway. Agent pods must never hold it;
+  - the admin UI login (`AGW_UI_PASSWORD` in `.env`, only its apr1 hash in the cluster). The gateway accepts
+    Vault JWTs only for MCP and LLM; its UI's Virtual API Keys stay disabled.
 - Diagrams: flows are sequence diagrams (`docs/diagrams/sequence.py`); the architecture overview has no arrows.
 - Python 3.12 with uv: `app/` (MCP server) and `client/` (agent CLIs, e2e tests) are separate projects. Both use the
   `mcp` SDK 2.x and must keep MCP 2026-07-28 as the default protocol.
@@ -43,7 +42,7 @@ resources, `k8s/gateway/`, MCP on localhost:13000); `verify`, e2e and `agent-cli
 | `Taskfile.yml` | All tasks; version pins at the top |
 | `scripts/` | Bash helpers invoked from the Taskfile |
 | `vault/` | Vault Helm values, policies, `agents.txt` (agent to gateway role), PostgreSQL manifest and bootstrap SQL |
-| `k8s/` | Gateway, policies, MCP backend and route, NetworkPolicy, agent ServiceAccounts; `k8s/standalone/` the standalone agentgateway (config, Deployment, PVC, Service, NetworkPolicy; `catalog/` its model price catalog) |
+| `k8s/` | `gateway/` agentgateway (config, Deployment, PVC, Service, NetworkPolicy; `catalog/` its model price catalog), `mcp-server/` its NetworkPolicy, `agents/` ServiceAccounts |
 | `templates/` | MCP server and agent Deployments rendered with `envsubst` |
 | `app/`, `client/` | MCP server; agent CLIs (`agent-client` for MCP, `agent-llm` for Claude) with unit and e2e tests |
 | `docs/` | Walkthrough, troubleshooting, diagram sources (`docs/diagrams`) and rendered images |
@@ -55,14 +54,13 @@ resources, `k8s/gateway/`, MCP on localhost:13000); `verify`, e2e and `agent-cli
 | --- | --- |
 | `task init` | Installs pre-commit hooks, adds the Helm repo, creates `.env`, syncs both uv projects |
 | `task deps` | Checks the CLI tools the lab needs; lint tools are listed as optional (`task lint` requires them) |
-| `task all` (`up`) | Builds the whole lab: cluster, Vault, OIDC, PostgreSQL, MCP server, standalone gateway, agents, verify; `CONTROLLER=true` adds the controller-managed gateway |
+| `task all` (`up`) | Builds the whole lab: cluster, Vault, OIDC, PostgreSQL, MCP server, agentgateway, agents, verify |
 | `task down` | Stops the cluster, keeping its data; afterwards run `task cluster:up` and `task unseal:vault` |
 | `task lint` | Runs every pre-commit hook plus a full-history gitleaks scan |
 | `task test` | Runs the server and client unit tests (no cluster) |
-| `task test:e2e` | Runs the 35 e2e scenarios on the running lab (the live Haiku call is skipped without a key) |
-| `task config:dump` | Shows the proxy's live xDS config (`-- routes`, `policies`, `backends`, `all` or a jq filter) |
-| `task config:anthropic` / `task llm` | Copy `ANTHROPIC_API_KEY` into the standalone gateway's Secret (restarts it); ask Haiku from the `llm-agent` pod |
-| `task ui` / `task ui:password` | Open the standalone gateway's admin UI on localhost:16006 and copy its password; set or generate the login in `.env` |
+| `task test:e2e` | Runs the 36 e2e scenarios on the running lab (the live Haiku call is skipped without a key) |
+| `task config:anthropic` / `task llm` | Copy `ANTHROPIC_API_KEY` into the gateway's Secret (restarts it); ask Haiku from the `llm-agent` pod |
+| `task ui` / `task ui:password` | Open agentgateway's admin UI on localhost:13000/ui/ and copy its password; set or generate the login in `.env` |
 | `task test:all` | Unit tests, `verify` and `test:e2e` |
 | `task demo:*` | Runs one scenario group verbosely (see `docs/walkthrough.md`, Scenarios) |
 | `task test:ci` | Runs lint and the unit tests; with `E2E=true`, also builds the lab and runs `test:all` |
@@ -76,7 +74,7 @@ For the full list, run `task --list`.
 1. Run `task deps` first and stop if anything is missing. Scripts must run on macOS `/bin/bash` 3.2, so no
    associative arrays and no `mapfile`.
 2. Run tasks in order. If a step fails, stop and report rather than improvising changes.
-3. Use `localhost:8200` for Vault and `localhost:13000/mcp` for the controller gateway (`CONTROLLER=true` only) from the laptop (`localhost:14000` for the standalone gateway, `localhost:16006/ui/` for its UI), and
-   `kubectl exec vault-0` for Vault configuration.
-4. Vault must be unsealed and `config:oidc` done before `deploy:standalone` and `deploy:gateway` (both fetch the
-   JWKS; the standalone gateway exits if it cannot).
+3. Use `localhost:8200` for Vault and `localhost:13000` for agentgateway from the laptop (`/mcp`, `/v1/*`, `/ui/`),
+   and `kubectl exec vault-0` for Vault configuration.
+4. Vault must be unsealed and `config:oidc` done before `deploy:gateway` (the gateway fetches the JWKS at start-up
+   and exits if it cannot).

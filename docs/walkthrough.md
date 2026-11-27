@@ -1,13 +1,11 @@
 # Walkthrough: agentgateway, Vault JWTs and dynamic PostgreSQL credentials
 
-Two agent pods call an orders MCP server through agentgateway, and a third calls Claude Haiku. By default one
-agentgateway runs, in standalone mode (its own config file, LLM and MCP), whose full admin UI shows models, costs,
-sessions and the playgrounds. `CONTROLLER=true` adds a second one managed by the Kubernetes controller (Gateway API
-resources, MCP on localhost:13000), so both modes run side by side. Neither
-the agents nor the server hold a static secret: each pod proves who it is with its projected Kubernetes
-ServiceAccount token, and Vault turns that into something short-lived. Agents get a 5-minute JWT for the gateways;
-the server gets a 10-minute PostgreSQL user. The Anthropic API key stays in the standalone gateway (see
-[The standalone gateway and its UI](#the-standalone-gateway-and-its-ui)).
+Two agent pods call an orders MCP server through agentgateway, and a third calls Claude Haiku through the same
+gateway. agentgateway runs in **standalone mode**: configured by its own file (`k8s/gateway/config.yaml`), not by a
+Kubernetes controller, which is what turns on its full admin UI (models, costs, sessions, logs and the
+playgrounds). Neither the agents nor the server hold a static secret: each pod proves who it is with its projected
+Kubernetes ServiceAccount token, and Vault turns that into something short-lived. Agents get a 5-minute JWT for the
+gateway; the server gets a 10-minute PostgreSQL user. The Anthropic API key stays in the gateway.
 
 ![Token flow](images/token-flow.png)
 
@@ -17,21 +15,18 @@ the server gets a 10-minute PostgreSQL user. The Anthropic API key stays in the 
 task init          # pre-commit hooks, Helm repo, .env, both uv projects
 # optional, for live LLM calls: set ANTHROPIC_API_KEY=sk-ant-... in .env
 task all           # every step below, then verify
-CONTROLLER=true task all   # also the controller-managed gateway (or set CONTROLLER=true in .env)
 ```
 
 A fresh run takes about 6 minutes. `task all` stops at the first failing step. Re-running it is safe.
 
 | Step | Task | Result |
 | --- | --- | --- |
-| Cluster | `cluster:up` | k3d `agw-mcp-auth`; host ports 8200 (Vault), 13000 (controller gateway, MCP), 14000 (standalone gateway, LLM and MCP) and 16006 (standalone UI) |
+| Cluster | `cluster:up` | k3d `agw-mcp-auth`; host ports 8200 (Vault) and 13000 (agentgateway: LLM, MCP and the admin UI), both on 127.0.0.1 |
 | Vault | `install` (= `install:vault`, `init:vault`, `unseal:vault`, `config:vault`) | Vault CE 2.2.1, single-node Raft, unsealed, audit to stdout |
 | Identity | `config:oidc` | `auth/kubernetes`, one role and entity per agent, OIDC key `agents`, roles `mcp-gateway`, `mcp-gateway-short`, `other-service` |
 | Database | `install:postgres`, `config:db-secret` | Database `orders`, connection `orders` (root rotated), role `mcp-orders`, Kubernetes auth role `mcp-server` |
-| Gateway (`CONTROLLER=true` only) | `install:gateway-api`, `install:agentgateway` | Gateway API CRDs v1.6.3, agentgateway v1.7.0 controller |
 | Server | `deploy:mcp-server` | Images built and imported; `mcp/mcp-server` with its own ServiceAccount |
-| Policies (`CONTROLLER=true` only) | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough |
-| Standalone | `deploy:standalone` | `agentgateway/agentgateway` from `k8s/standalone/`: LLM and MCP on 14000, the UI login (`ui:password`) and the Anthropic key Secret (`config:anthropic`) |
+| Gateway | `deploy:gateway` | `gateway/agentgateway` from `k8s/gateway/`: config, model price catalog, PVC, the UI login (`ui:password`) and the Anthropic key Secret (`config:anthropic`) |
 | Agents | `deploy:agents`, `verify` | `agents/orders-agent`, `agents/reporting-agent` and `agents/llm-agent` pods |
 
 ## The identities
@@ -54,39 +49,40 @@ The JWT claims template:
  "k8s_namespace": {{identity.entity.aliases.<k8s-accessor>.metadata.service_account_namespace}}}
 ```
 
-## The gateway policies
+## The gateway
 
 ![Gateway policies](images/policy-chain.png)
 
-| Resource | File | Does |
-| --- | --- | --- |
-| `AgentgatewayPolicy jwt-vault` | `k8s/gateway/policy-jwt.yaml` | Strict JWT auth: issuer and audience pinned, JWKS from Vault in-cluster |
-| `AgentgatewayPolicy accesslog-agent` | `k8s/gateway/policy-accesslog.yaml` | Adds `agent`, `agent_role`, `mcp_method`, `mcp_tool`, `mcp_protocol` to the access log |
-| `AgentgatewayPolicy orders-mcp` | `k8s/mcp-server/policy-backend.yaml` | Tool RBAC, bulk-export guardrail, JWT passthrough to the server |
-| `AgentgatewayParameters agentgateway-proxy` | `k8s/gateway/parameters.yaml` | NodePort 30300 and JSON logs |
-| `NetworkPolicy` | `k8s/mcp-server/networkpolicy.yaml`, `k8s/standalone/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | Only the two agentgateways reach the server; the standalone gateway accepts only its two Service ports; only the server and Vault reach PostgreSQL |
+One agentgateway pod (`gateway/agentgateway`, Service `agentgateway.gateway.svc.cluster.local:13000`) serves three
+kinds of traffic on one port, each with its own authentication (`k8s/gateway/config.yaml`):
 
-The RBAC rule is one CEL expression, because the entries in `matchExpressions` are ANDed:
+| Path | Who | Rules |
+| --- | --- | --- |
+| `/mcp` | `agent-client`, the MCP Playground | `mcp.policies`: strict Vault JWT (issuer and audience pinned, JWKS from Vault in-cluster); `mcpAuthorization` tool RBAC by role; `mcpGuardrails` bulk-export guardrail; `backendAuth.passthrough` (the server verifies the JWT again) |
+| `/v1/messages`, `/v1/messages/count_tokens`, `/v1/chat/completions` | `agent-llm` (`llm-agent`), the Chat Playground | `llm.policies`: strict Vault JWT with `role: llm`; other paths and roles get `403`. `claude-haiku-5-5` is the only model (others get `404 model_not_found`); the gateway adds the Anthropic key |
+| `/ui`, `/api/*` | you, from this laptop | `ui.policies`: basic auth (`AGW_UI_PASSWORD`) and only the laptop as source: agent pods get `403` even with the password |
+
+The admin API (`/config_dump`, `/quitquitquit`) stays on the pod's loopback (127.0.0.1:15000); on 13000 those paths
+fall to the LLM route and need a JWT. A Vault JWT does not open the UI, and the UI login does not open LLM or MCP.
+
+The RBAC rule is one CEL expression:
 
 ```cel
 (mcp.tool.name in ["list_orders", "get_order", "whoami"] && jwt.role in ["operator", "reader"]) ||
 (mcp.tool.name == "cancel_order" && jwt.role == "operator")
 ```
 
-## The standalone gateway and its UI
-
-![LLM call through the standalone gateway](images/llm-flow.png)
-
-A second agentgateway runs in **standalone mode**: configured by its own file (`k8s/standalone/config.yaml`, a
-ConfigMap) instead of by the Kubernetes controller, in namespace `agentgateway`. That is what unlocks its full admin
-UI. It carries both traffic types on port 14000 (`agentgateway.agentgateway.svc.cluster.local`):
-
-| Traffic | Who | Rules |
+| Other pieces | File | Does |
 | --- | --- | --- |
-| LLM (`/v1/messages`, `/v1/messages/count_tokens`, `/v1/chat/completions`) | `llm-agent` (`agent-llm`) | Vault JWT with `role: llm` (no API keys). `claude-haiku-5-5` is the only model (others get `404 model_not_found`). Other paths, and other roles, get `403` |
-| MCP (`/mcp`) | `agent-client` (default without the controller; `--gateway standalone` otherwise) | Vault JWT only, with the same tool RBAC, bulk-export guardrail and JWT passthrough as the controller gateway |
+| Access log | `frontendPolicies.accessLog` in `config.yaml` | Adds `agent`, `agent_role`, `session`, `mcp_method`, `mcp_tool`, `mcp_protocol`; LLM calls also carry `gen_ai.*` model and tokens and `agw.ai.usage.cost.total` |
+| Request log | `config.database` on the PVC `agentgateway-data` | SQLite behind the UI's Analytics and Logs (LLM requests, with prompts) |
+| NetworkPolicy | `k8s/gateway/networkpolicy.yaml`, `k8s/mcp-server/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | The gateway accepts port 13000 from the agents and the laptop only; only the gateway reaches the MCP server; only the server and Vault reach PostgreSQL |
 
-The Anthropic key goes from `ANTHROPIC_API_KEY` in `.env` into the Secret `agentgateway/anthropic-api-key`
+## The LLM route
+
+![LLM call through agentgateway](images/llm-flow.png)
+
+The Anthropic key goes from `ANTHROPIC_API_KEY` in `.env` into the Secret `gateway/anthropic-api-key`
 (`task config:anthropic`, on stdin) and reaches only the gateway, as an env var read at start-up. Without a key the
 gateway still runs, and live calls get `401` from Anthropic.
 
@@ -94,34 +90,34 @@ gateway still runs, and live calls get `401` from Anthropic.
 task llm                                   # llm-agent pod: a Haiku reply with model, tokens and session
 task llm -- 'Name three Vault auth methods.'
 LLM_AGENT=orders-agent task llm            # 403: role operator may not use the LLM route
-task agent AGENT=orders-agent -- --gateway standalone list   # MCP through the standalone gateway
 ```
 
-### The admin UI
+## The admin UI
 
-`task ui` opens http://localhost:16006/ui/ and copies the password (`AGW_UI_PASSWORD` in `.env`, user `admin`) to
-the clipboard, then exits: k3d maps the UI gateway (basic auth) to localhost:16006 and the LLM/MCP port the
-Playgrounds call to localhost:14000, both bound to 127.0.0.1.
+`task ui` opens http://localhost:13000/ui/ and copies the password (`AGW_UI_PASSWORD` in `.env`, user `admin`) to
+the clipboard, then exits. The UI and its Playgrounds share the gateway's port and origin.
 
 | Page | Shows |
 | --- | --- |
 | LLM → Models, Providers | `claude-haiku-5-5`, the only model; the Anthropic provider |
 | LLM → Analytics | Tokens, cost or requests over time, grouped by model, **User** (the agent) or **Group** (the agent session, `x-agent-session-id`) |
 | LLM → Logs | Every LLM call with prompt, response, tokens, cost and duration (`frontendPolicies.accessLog.database.llm: full`) |
-| LLM → Costs | The model prices: the `anthropic` part of agentgateway's v1.7.0 catalog, shipped as `k8s/standalone/catalog/model-catalog.json` and listed in `config.modelCatalog`; costs in Analytics and Logs use it |
-| LLM → Chat Playground | Chat with Haiku; paste `task token AGENT=llm-agent` as the Bearer token |
-| MCP → Servers, Playground | The orders server; list and call tools with `task token AGENT=orders-agent` as the Bearer token |
+| LLM → Costs | The catalog source: the `anthropic` part of agentgateway's v1.7.0 price catalog, shipped as `k8s/gateway/catalog/model-catalog.json` and listed in `config.modelCatalog`. Analytics and Logs costs use it; the page lists only sources and inline custom costs, not the catalog's prices |
+| LLM → Chat Playground | Chat with Haiku; paste `task token AGENT=llm-agent` as the raw API key |
+| MCP → Servers, Tool Playground | The orders server; initialise and call tools with `task token AGENT=orders-agent` as the bearer token |
 
 Things to know about the UI:
 - **Read-only.** `config.storage.mode: readOnly`: the UI shows the config but cannot change it (edits get
   `403 UI is configured as read-only`). The file is the only source, so Haiku stays the only model and the JWT
   and RBAC policies cannot be changed from the UI.
 - **No Virtual API Keys.** The page is shown but keys are not enabled; the gateway accepts Vault JWTs only.
-- **Spend from the UI.** The Chat Playground uses the gateway's Anthropic key. The UI is reachable only from this
-  laptop (and the NetworkPolicy keeps pods away from its port).
-- **Request log.** The SQLite database on the PVC holds LLM requests only; MCP calls are in `task logs:standalone`.
+- **Laptop only.** The UI requires the laptop as source (k3d's traffic reaches the pod from the node bridge
+  10.42.0.1 on this single-node cluster). An agent pod gets `401` without the password and `403` with it, so it can
+  tell a right password from a wrong one, but cannot use the UI.
+- **Spend from the UI.** The Chat Playground uses the gateway's Anthropic key.
+- **Request log.** The SQLite database on the PVC holds LLM requests only; MCP calls are in `task logs:gateway`.
 - **Costs → Refresh base costs** downloads a newer catalog from GitHub and cannot write a read-only config. To change
-  prices, edit `k8s/standalone/catalog/model-catalog.json` (see its README) and run `task deploy:standalone`.
+  prices, edit `k8s/gateway/catalog/model-catalog.json` (see its README) and run `task deploy:gateway`.
 
 ## The database
 
@@ -151,17 +147,12 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
 
 ## Watching the demo
 
-- Gateway: `task logs:gateway` prints one JSON line per request with `agent`, `agent_role`, `mcp_method`,
-  `mcp_tool` and `mcp_protocol`, and for LLM calls the `gen_ai.*` model and token fields.
+- Gateway: `task logs:gateway` prints one JSON line per request with `agent`, `agent_role`, `session`,
+  `mcp_method`, `mcp_tool` and `mcp_protocol`, and for LLM calls the `gen_ai.*` model and token fields and the cost.
+- Admin UI: `task ui` (models, costs, sessions, logs, playgrounds, the live config under Raw Configuration).
 - Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
 - Vault: `task logs:vault` shows every Kubernetes login, token mint and database lease.
 - Database: `task db:users`.
-- Live gateway config (what the controller pushed over xDS): `task config:dump` prints a summary;
-  `task config:dump -- routes` (or `listeners`, `policies`, `backends`, `models`, `all`, or any jq filter) shows
-  the detail. It port-forwards to the proxy's loopback admin port for the one request and saves
-  `.tmp/config-dump.json`. The controller gateway's own admin UI is not exposed: in controller (xDS) mode it is a
-  read-only view of this config.
-- Standalone gateway: `task ui` (models, costs, sessions, logs, playgrounds) and `task logs:standalone`.
 
 Run the agents yourself:
 
@@ -188,21 +179,20 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 21 | `task demo:audit` | The access-log line names agent, role, tool and protocol |
 | 22-24 | `task demo:db` | The server's user is a Vault `v-…` user with an expiry, can only read orders and update status, and Vault has rotated the bootstrap admin password |
 | 25 | `task demo:db-revoke` | Revoking the server's leases drops its user; the next tool call gets a new one |
-| 26-32 | `task demo:llm` | The standalone gateway's LLM route: `401` without or with a bad JWT, `403` for reader and operator, no MCP tools for `role: llm` on either gateway, a Haiku reply and `404` for any other model (skipped without a key), no key in any agent pod, the access log names agent, model and tokens, other Anthropic endpoints (models, batches, files) get `403` |
-| 33-35 | `task demo:standalone` | MCP through the standalone gateway has the same RBAC and guardrail; its UI needs the login, runs in standalone mode and lists the Haiku model; an llm-agent run shows in analytics under its agent and session, with cost and its prompt |
+| 26-32 | `task demo:llm` | The LLM route: `401` without or with a bad JWT, `403` for reader and operator, no MCP tools for `role: llm`, a Haiku reply and `404` for any other model (skipped without a key), no key in any agent pod, the access log names agent, model and tokens, other Anthropic endpoints (models, batches, files) get `403` |
+| 33-36 | `task demo:gateway` | MCP calls show in the gateway log under their session with RBAC and guardrail; the UI needs its login, runs read-only and lists the Haiku model; an llm-agent run shows in analytics under its agent and session, with cost and its prompt; one port keeps UI and traffic apart (a JWT does not open the UI, the UI login does not open LLM or MCP, agent pods are refused by the UI) |
 
-Scenarios 1-25 run against the controller gateway when it is deployed, else against the standalone gateway
-(same MCP policies). `task test:e2e` runs all 35 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
+`task test:e2e` runs all 36 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
 unit tests and `verify`.
 
 ## After a laptop restart
 
 ```bash
-task cluster:up && task unseal:vault && task verify
+task cluster:up && task unseal:vault && task gateway:reload && task verify
 ```
 
 Vault keeps its data on the Raft volume. It always starts sealed; agents and the server cannot get credentials until
-it is unsealed.
+it is unsealed, and the gateway restarts until it can load Vault's JWKS (`gateway:reload` restarts it at once).
 
 ## Tear down
 

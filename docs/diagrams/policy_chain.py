@@ -1,4 +1,4 @@
-"""What agentgateway does with each MCP request, in order, with each denial (k8s/gateway, k8s/mcp-server)."""
+"""What agentgateway does with each MCP request, in order, with each denial (k8s/gateway/config.yaml)."""
 
 from diagrams.k8s.compute import Pod
 from diagrams.onprem.security import Vault
@@ -15,7 +15,7 @@ ICONS = {"agent": Pod, "gw": Pod, "vault": Vault, "mcp": Pod}
 
 PHASES = [
     (
-        "1. jwtAuthentication (Gateway policy jwt-vault)",
+        "1. mcp.policies.jwtAuth (strict)",
         [
             ("call", "agent", "gw", "POST /mcp, Bearer JWT, Mcp-Method, Mcp-Name"),
             ("call", "gw", "vault", "JWKS (cached 5 min)"),
@@ -24,7 +24,7 @@ PHASES = [
         ],
     ),
     (
-        "2. mcp.authorization (Backend policy orders-mcp)",
+        "2. mcp.policies.mcpAuthorization",
         [
             (
                 "note",
@@ -36,14 +36,14 @@ PHASES = [
         ],
     ),
     (
-        "3. mcp.guardrails (tools/call request phase)",
+        "3. mcp.policies.mcpGuardrails (tools/call request)",
         [
             ("note", "gw", "list_orders limit > 50\n= bulk export"),
             ("reply", "gw", "agent", "HTTP 200, isError: true, guardrail message"),
         ],
     ),
     (
-        "4. auth.passthrough",
+        "4. mcp.policies.backendAuth.passthrough",
         [
             ("call", "gw", "mcp", "allowed request with the same JWT"),
             ("note", "mcp", "Re-verify JWT,\nrun the tool"),

@@ -1,4 +1,4 @@
-"""LLM call: an agent calls Claude Haiku through the standalone agentgateway with only its Vault JWT."""
+"""LLM call: an agent calls Claude Haiku through agentgateway with only its Vault JWT."""
 
 from diagrams.k8s.compute import Pod
 from diagrams.onprem.network import Internet
@@ -8,7 +8,7 @@ from sequence import render
 ACTORS = {
     "app": "llm-agent pod",
     "vault": "Vault",
-    "gw": "agentgateway\n(standalone)",
+    "gw": "agentgateway",
     "api": "Anthropic API",
 }
 

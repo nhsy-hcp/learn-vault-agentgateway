@@ -322,7 +322,7 @@ tasks:
       - kubectl rollout status deploy/agentgateway -n gateway --timeout=3m
 
   verify:
-    desc: Policies attached, no-token request gets 401, reporting-agent pod lists its tools
+    desc: No-token requests get 401, the reporting-agent pod lists its tools, the LLM route refuses a non-llm role, the UI needs its login
     preconditions: *k3d_context
     cmds:
       - scripts/verify.sh
@@ -403,7 +403,7 @@ tasks:
         vars: {K: "llm"}
 
   demo:gateway:
-    desc: Scenarios 33-35 - MCP calls show in the gateway log with RBAC and guardrail; the UI needs the login and shows models, agents, sessions and cost
+    desc: Scenarios 33-36 - MCP calls show in the gateway log with RBAC and guardrail; the UI needs the login, shows models, agents, sessions and cost, and only answers the laptop
     cmds:
       - task: demo:run
         vars: {K: "test_gateway_"}

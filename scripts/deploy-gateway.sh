@@ -22,5 +22,5 @@ kubectl apply -f k8s/gateway/ >/dev/null
 # Only the gateway may reach the MCP server
 kubectl apply -f k8s/mcp-server/networkpolicy.yaml >/dev/null
 
-scripts/restart-gateway.sh
+REQUIRE=1 scripts/restart-gateway.sh
 log "Gateway ready: LLM, MCP and the UI on http://localhost:13000 (agentgateway.${NS}:13000 in the cluster; task ui)"

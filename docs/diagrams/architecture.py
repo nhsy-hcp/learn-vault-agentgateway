@@ -27,21 +27,14 @@ with diagram("architecture", direction="TB", nodesep="0.5", ranksep="0.6", dpi="
             agents = icon(
                 Pod,
                 "agent pods",
-                "orders (operator)\nreporting (reader)\nllm (llm)",
+                "orders, reporting, llm\nroles operator, reader, llm",
                 width=W,
             )
         with gateway_ns():
             gateway = icon(
                 Pod,
                 "agentgateway",
-                "controller mode (optional)\nMCP: JWT, RBAC, guardrail",
-                width=W,
-            )
-        with gateway_ns("agentgateway"):
-            standalone = icon(
-                Pod,
-                "agentgateway",
-                "standalone mode: LLM, MCP\nfull admin UI (task ui)",
+                "standalone mode\nMCP, LLM, admin UI",
                 width=W,
             )
         with server_ns("mcp"):
@@ -72,5 +65,4 @@ with diagram("architecture", direction="TB", nodesep="0.5", ranksep="0.6", dpi="
     hidden(gateway, server, weight="0")
     hidden(agents, vault)
     hidden(gateway, api)
-    hidden(gateway, standalone)
     hidden(server, pg)
