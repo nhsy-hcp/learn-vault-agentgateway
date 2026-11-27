@@ -1,0 +1,21 @@
+# Ingress to the gateway: port 13000 only, from the agent pods and from the laptop. Laptop traffic comes
+# through k3d's load balancer to the node's NodePort 30300, so the policy sees a source on the k3d node
+# network, outside the k3s pod and service networks (10.42.0.0/16, 10.43.0.0/16); the host port is bound to
+# 127.0.0.1. Other pods (mcp, postgres, vault) cannot reach it. The UI shares the port, behind its login.
+# The admin port 15000 is loopback-only in the pod; kubelet readiness probes (15021) are not filtered.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentgateway-ingress
+  namespace: gateway
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: agentgateway}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: agents}
+        - ipBlock: {cidr: 0.0.0.0/0, except: [10.42.0.0/16, 10.43.0.0/16]}
+      ports:
+        - {port: 13000, protocol: TCP}

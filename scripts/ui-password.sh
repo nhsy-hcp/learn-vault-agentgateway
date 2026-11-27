@@ -1,7 +1,7 @@
 #!/bin/bash
-# Admin UI login for the standalone gateway: use AGW_UI_PASSWORD from .env, or generate one and save it
+# Admin UI login for the gateway: use AGW_UI_PASSWORD from .env, or generate one and save it
 # there (.env is git-ignored). Only the apr1 hash goes into the cluster, as Secret
-# agentgateway/agentgateway-ui-htpasswd. The password reaches openssl and kubectl on stdin, never on a
+# gateway/agentgateway-ui-htpasswd. The password reaches openssl and kubectl on stdin, never on a
 # command line. Safe to re-run.
 #
 # Usage: scripts/ui-password.sh
@@ -9,7 +9,7 @@ set -euo pipefail
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
 
-NS="agentgateway"
+NS="gateway"
 USER_NAME="${AGW_UI_USER:-admin}"
 PASSWORD="${AGW_UI_PASSWORD:-}"
 
@@ -46,4 +46,4 @@ else
 fi
 
 # The gateway reads the hash at start-up: roll it only if the Secret changed (no-op otherwise)
-[ "${NO_RESTART:-}" = "1" ] || scripts/restart-standalone.sh
+[ "${NO_RESTART:-}" = "1" ] || scripts/restart-gateway.sh

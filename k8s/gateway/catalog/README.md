@@ -7,7 +7,7 @@
 jq '{metadata: .metadata, providers: {anthropic: .providers.anthropic}}' catalog/model-catalog.json
 ```
 
-`scripts/deploy-standalone.sh` loads it into the ConfigMap `agentgateway/agentgateway-model-catalog`, mounted at
-`/etc/agentgateway/catalog/` and listed in `config.modelCatalog` (`k8s/standalone/config.yaml`), so the admin UI's
+`scripts/deploy-gateway.sh` loads it into the ConfigMap `gateway/agentgateway-model-catalog`, mounted at
+`/etc/agentgateway/catalog/` and listed in `config.modelCatalog` (`k8s/gateway/config.yaml`), so the admin UI's
 **Costs** page shows these prices. The UI's "Refresh base costs" downloads from GitHub and cannot write a read-only
-config; update this file instead and re-run `task deploy:standalone`.
+config; update this file instead and re-run `task deploy:gateway`.

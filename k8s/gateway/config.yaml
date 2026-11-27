@@ -1,22 +1,23 @@
-# The standalone gateway's config file. The whole file goes through shell-style expansion at load
+# agentgateway's config file (standalone mode). The whole file goes through shell-style expansion at load
 # (`${VAR:-default}`), so never write a literal dollar sign here, not even in a comment. Changing it rolls
-# the pod (checksum annotation, scripts/deploy-standalone.sh).
+# the pod (checksum annotation, scripts/deploy-gateway.sh).
 #
 # - Auth: Vault identity JWT only (strict; same issuer and audience as the controller gateway), on LLM and
 #   MCP. No API keys: the UI's Virtual API Keys are not enabled (no llm.policies.apiKey).
 # - LLM: Anthropic, claude-haiku-5-5 is the only model (others are refused); only the Messages API and the OpenAI-format
-#   chat endpoint the UI's Chat Playground uses. The key comes from Secret agentgateway/anthropic-api-key.
+#   chat endpoint the UI's Chat Playground uses. The key comes from Secret gateway/anthropic-api-key.
 # - MCP: the orders MCP server with the same tool RBAC, guardrail and JWT passthrough as
 #   k8s/mcp-server/policy-backend.yaml.
 # - Request log: SQLite on the PVC, with prompts and responses (frontendPolicies.accessLog.database.llm).
 #   User = the agent, Group = the agent session (x-agent-session-id).
-# - UI: on ui-gateway (port 8081) with basic auth, reached with `task ui` (http://localhost:16006); the admin
-#   port 127.0.0.1:15000 stays loopback-only. CORS allows the UI origin to call 14000 (Playgrounds).
+# - One port, 13000: LLM (/v1/*), MCP (/mcp) and the admin UI (/ui, basic auth, `task ui`). The UI and its
+#   Playgrounds are on the same origin as the gateway, so no CORS. The admin port 127.0.0.1:15000 stays
+#   loopback-only.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: agentgateway-config
-  namespace: agentgateway
+  namespace: gateway
 data:
   config.yaml: |
     config:
@@ -25,7 +26,7 @@ data:
       readinessAddr: 0.0.0.0:15021
       database:
         url: sqlite:///var/lib/agentgateway/agentgateway.db
-      # Model prices for cost attribution and the UI's Costs page (k8s/standalone/catalog/model-catalog.json)
+      # Model prices for cost attribution and the UI's Costs page (k8s/gateway/catalog/model-catalog.json)
       modelCatalog:
         - file: /etc/agentgateway/catalog/model-catalog.json
       storage:
@@ -49,13 +50,11 @@ data:
           mcp_protocol: request.headers["mcp-protocol-version"]
     gateways:
       default:
-        port: 14000
-      ui-gateway:
-        port: 8081
-    # The admin UI exposed on its own gateway with a login (htpasswd from Secret agentgateway/agentgateway-ui-htpasswd,
+        port: 13000
+    # The admin UI on the same gateway, with a login (htpasswd from Secret gateway/agentgateway-ui-htpasswd,
     # written by scripts/ui-password.sh from AGW_UI_PASSWORD in .env). Reached only through `task ui`.
     ui:
-      gateways: [ui-gateway]
+      gateways: [default]
       policies:
         basicAuth:
           htpasswd: ${UI_HTPASSWD}
@@ -64,10 +63,6 @@ data:
     llm:
       gateways: default
       policies:
-        cors:
-          allowOrigins: ["http://localhost:16006"]
-          allowHeaders: ["*"]
-          allowMethods: [GET, POST]
         jwtAuth:
           mode: strict
           issuer: http://vault.vault.svc.cluster.local:8200/v1/identity/oidc
@@ -94,11 +89,6 @@ data:
           mcp:
             host: http://mcp-server.mcp.svc.cluster.local:8000/mcp
       policies:
-        cors:
-          allowOrigins: ["http://localhost:16006"]
-          allowHeaders: ["*"]
-          allowMethods: [GET, POST]
-          exposeHeaders: [Mcp-Session-Id]
         jwtAuth:
           mode: strict
           issuer: http://vault.vault.svc.cluster.local:8200/v1/identity/oidc

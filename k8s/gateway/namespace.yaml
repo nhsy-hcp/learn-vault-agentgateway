@@ -1,0 +1,6 @@
+# agentgateway in standalone mode: configured by its own file (config.yaml), not by a Kubernetes controller,
+# so its full admin UI works (read-only): LLM Models, Costs, Analytics, Logs, Chat Playground, MCP Playground.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gateway

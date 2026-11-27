@@ -36,13 +36,10 @@ spec:
             - {name: AGENT, value: "${AGENT}"}
             - {name: SA_TOKEN_FILE, value: /var/run/secrets/vault/token}
             - {name: LAB_VAULT_ADDR, value: "http://vault.vault.svc.cluster.local:8200"}
-            - {name: MCP_GATEWAY_URL, value: "http://agentgateway-proxy.agentgateway-system.svc.cluster.local:8080/mcp"}
-            # The standalone gateway: LLM (agent-llm; it adds the Anthropic key, the pod sends only its JWT)
-            # and MCP (agent-client --gateway standalone)
-            - {name: ANTHROPIC_BASE_URL, value: "http://agentgateway.agentgateway.svc.cluster.local:14000"}
-            - {name: STANDALONE_MCP_URL, value: "http://agentgateway.agentgateway.svc.cluster.local:14000/mcp"}
-            # agent-client's default gateway: controller when the lab deploys it (CONTROLLER=true), else standalone
-            - {name: AGENT_GATEWAY, value: "${AGENT_GATEWAY}"}
+            # agentgateway: MCP (agent-client) and LLM (agent-llm; it adds the Anthropic key, the pod sends
+            # only its JWT)
+            - {name: MCP_GATEWAY_URL, value: "http://agentgateway.gateway.svc.cluster.local:13000/mcp"}
+            - {name: ANTHROPIC_BASE_URL, value: "http://agentgateway.gateway.svc.cluster.local:13000"}
           resources:
             requests: {cpu: 10m, memory: 64Mi}
             limits: {memory: 256Mi}

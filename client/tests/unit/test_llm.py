@@ -20,7 +20,7 @@ REPLY = {
 
 def _client(handler, token="vault-jwt", session=None):
     http = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler))
-    return llm.make_client(token, url="http://gateway/anthropic", session=session, http_client=http)
+    return llm.make_client(token, url="http://gateway:13000", session=session, http_client=http)
 
 
 def test_ask_sends_only_the_vault_jwt(monkeypatch):
@@ -36,7 +36,7 @@ def test_ask_sends_only_the_vault_jwt(monkeypatch):
         out = llm.ask(client, "hi")
 
     (req,) = seen
-    assert req.url.path == "/anthropic/v1/messages"
+    assert req.url.path == "/v1/messages"
     assert req.headers["authorization"] == "Bearer vault-jwt"
     assert "x-api-key" not in req.headers
     body = json.loads(req.content)
@@ -71,7 +71,7 @@ def test_main_reports_denial(monkeypatch, capsys):
         lambda token, session=None: real(
             token,
             session=session,
-            url="http://gateway/anthropic",
+            url="http://gateway:13000",
             http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)),
         ),
     )

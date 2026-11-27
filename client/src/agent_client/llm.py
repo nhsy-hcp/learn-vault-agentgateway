@@ -23,7 +23,7 @@ import httpx
 from agent_client.mint import mint
 from agent_client.session import SESSION_HEADER, session_id
 
-DEFAULT_BASE_URL = "http://127.0.0.1:14000"  # the standalone gateway (k3d maps it to the laptop)
+DEFAULT_BASE_URL = "http://127.0.0.1:13000"  # agentgateway (k3d maps it to the laptop)
 DEFAULT_MODEL = "claude-haiku-5-5"
 
 

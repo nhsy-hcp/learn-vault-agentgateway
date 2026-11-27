@@ -1,5 +1,4 @@
-# Only the two agentgateways (controller-managed proxy and standalone) may reach the MCP server (k3s
-# enforces NetworkPolicy).
+# Only agentgateway may reach the MCP server (k3s enforces NetworkPolicy).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -14,18 +13,9 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: agentgateway-system
+              kubernetes.io/metadata.name: gateway
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: agentgateway-proxy
-      ports:
-        - {port: 8000, protocol: TCP}
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: agentgateway
-          podSelector:
-            matchLabels:
-              app.kubernetes.io/name: agentgateway-standalone
+              app.kubernetes.io/name: agentgateway
       ports:
         - {port: 8000, protocol: TCP}

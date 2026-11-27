@@ -1,20 +1,20 @@
-# The standalone agentgateway: one pod (RWO volume + SQLite), config from the ConfigMap, Anthropic key from
+# agentgateway (standalone mode): one pod (RWO volume + SQLite), config from the ConfigMap, Anthropic key from
 # an optional Secret (unset: calls get 401 upstream). The config checksum annotation is set by
-# scripts/deploy-standalone.sh so a config change rolls the pod.
+# scripts/deploy-gateway.sh so a config change rolls the pod.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agentgateway
-  namespace: agentgateway
-  labels: {app.kubernetes.io/name: agentgateway-standalone}
+  name: gateway
+  namespace: gateway
+  labels: {app.kubernetes.io/name: agentgateway}
 spec:
   replicas: 1
   strategy: {type: Recreate}
   selector:
-    matchLabels: {app.kubernetes.io/name: agentgateway-standalone}
+    matchLabels: {app.kubernetes.io/name: agentgateway}
   template:
     metadata:
-      labels: {app.kubernetes.io/name: agentgateway-standalone}
+      labels: {app.kubernetes.io/name: agentgateway}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -35,8 +35,7 @@ spec:
               valueFrom:
                 secretKeyRef: {name: agentgateway-ui-htpasswd, key: .htaccess}
           ports:
-            - {name: gateway, containerPort: 14000}
-            - {name: ui, containerPort: 8081}
+            - {name: gateway, containerPort: 13000}
           readinessProbe:
             httpGet: {path: /healthz/ready, port: 15021}
             periodSeconds: 5

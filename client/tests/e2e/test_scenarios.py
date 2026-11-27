@@ -414,14 +414,14 @@ def test_db_revoke_recovers_with_new_user(orders_token):
     assert after.startswith("v-") and after != before
 
 
-# --- Standalone agentgateway (namespace agentgateway): LLM, MCP and its admin UI ------------------
+# --- LLM route and the admin UI ----------------------------------------------------------------------
 
 MESSAGE = {
     "model": "claude-haiku-5-5",
     "max_tokens": 64,
     "messages": [{"role": "user", "content": "Reply with the single word: pong"}],
 }
-SA_NS = "agentgateway"
+SA_NS = GATEWAY["ns"]
 
 
 def has_anthropic_key() -> bool:
@@ -449,8 +449,8 @@ def ui_login() -> tuple[str, str]:
 
 @pytest.fixture(scope="module")
 def standalone():
-    """The standalone gateway on the laptop (k3d port mappings): LLM/MCP base URL and UI gateway URL."""
-    return {"llm": "http://127.0.0.1:14000", "ui": "http://localhost:16006"}
+    """agentgateway on the laptop (k3d port mapping): LLM and UI share one base URL."""
+    return {"llm": "http://127.0.0.1:13000", "ui": "http://localhost:13000"}
 
 
 def llm_post(base: str, token: str | None, body: dict | None = None) -> httpx.Response:
@@ -486,9 +486,9 @@ def test_llm_wrong_role_403(standalone, reporting_token, orders_token):
 
 
 def test_llm_agent_has_no_mcp_tools(llm_token):
-    """S28: role llm gets no MCP tools, on either gateway."""
+    """S28: role llm gets no MCP tools (laptop request and from its pod)."""
     assert tool_names(llm_token) == set()
-    rc, out = agent_cli("llm-agent", "--gateway", "standalone", "list")
+    rc, out = agent_cli("llm-agent", "list")
     assert (rc, out["tools"]) == (0, [])
 
 
@@ -555,39 +555,39 @@ def test_llm_only_messages_api_routed(standalone, llm_token):
         assert resp.status_code == 403, path
 
 
-def standalone_cli(agent: str, session: str, *args: str) -> tuple[int, dict]:
-    """agent-client in the agent's pod against the standalone gateway, with a known session id."""
+def session_cli(agent: str, session: str, *args: str) -> tuple[int, dict]:
+    """agent-client in the agent's pod, with a known session id."""
     out = kubectl(
         "exec", "-n", "agents", f"deploy/{agent}", "--", "env", f"AGENT_SESSION_ID={session}",
-        "agent-client", "--gateway", "standalone", *args, check=False,
+        "agent-client", *args, check=False,
     )  # fmt: skip
     return out.returncode, json.loads(out.stdout.strip().splitlines()[-1])
 
 
-def standalone_mcp_calls(session: str) -> list[dict]:
-    """The standalone gateway's access-log lines for one session (proves the call went there)."""
+def gateway_mcp_calls(session: str) -> list[dict]:
+    """The gateway's access-log lines for one session (proves the calls went through it)."""
     logs = kubectl("logs", "-n", SA_NS, "deploy/agentgateway", "--tail=2000")
     entries = [json.loads(ln) for ln in logs.stdout.splitlines() if ln.startswith("{")]
     return [e for e in entries if e.get("session") == session]
 
 
-def test_standalone_mcp_same_policies():
-    """S33: through the standalone gateway, MCP has the controller gateway's RBAC and guardrail."""
+def test_gateway_logs_mcp_calls_with_policies():
+    """S33: MCP calls show in the gateway's access log under their session, with RBAC and guardrail."""
     session = f"e2e-{uuid.uuid4().hex[:12]}"
-    rc, out = standalone_cli("reporting-agent", session, "list")
+    rc, out = session_cli("reporting-agent", session, "list")
     assert (rc, set(out["tools"])) == (0, READ_TOOLS)
-    rc, out = standalone_cli("orders-agent", session, "list")
+    rc, out = session_cli("orders-agent", session, "list")
     assert (rc, set(out["tools"])) == (0, READ_TOOLS | {"cancel_order"})
-    rc, out = standalone_cli("reporting-agent", session, "call", "cancel_order", "order_id=1")
+    rc, out = session_cli("reporting-agent", session, "call", "cancel_order", "order_id=1")
     assert (rc, out["error"]) == (2, "unknown resource")
-    rc, out = standalone_cli("orders-agent", session, "call", "list_orders", "limit=500")
+    rc, out = session_cli("orders-agent", session, "call", "list_orders", "limit=500")
     assert (rc, out["isError"]) == (1, True)
     assert "bulk export blocked" in out["text"]
-    # Both calls were handled by the standalone gateway, not the controller one
+    # Both calls were handled (and logged) by the gateway
     deadline = time.time() + 30
     tools: set[str] = set()
     while time.time() < deadline and tools != {"cancel_order", "list_orders"}:
-        tools = {e.get("mcp_tool") for e in standalone_mcp_calls(session)} & {
+        tools = {e.get("mcp_tool") for e in gateway_mcp_calls(session)} & {
             "cancel_order",
             "list_orders",
         }
@@ -595,8 +595,8 @@ def test_standalone_mcp_same_policies():
     assert tools == {"cancel_order", "list_orders"}
 
 
-def test_standalone_ui_login_and_models(standalone):
-    """S34: the standalone UI needs its login, runs in standalone mode and lists the Haiku model."""
+def test_gateway_ui_login_and_models(standalone):
+    """S34: the admin UI needs its login, runs in standalone mode, read-only, and lists the Haiku model."""
     ui = standalone["ui"]
     assert httpx.get(f"{ui}/ui/", timeout=10).status_code == 401
     assert httpx.get(f"{ui}/ui/", auth=("admin", "wrong"), timeout=10).status_code == 401
@@ -611,7 +611,7 @@ def test_standalone_ui_login_and_models(standalone):
     assert "claude-haiku-5-5" in effective.text
 
 
-def test_standalone_analytics_by_agent_and_session(standalone):
+def test_gateway_analytics_by_agent_and_session(standalone):
     """S35: an llm-agent run shows in the UI's analytics under its agent and session, with its prompt."""
     session = f"e2e-{uuid.uuid4().hex[:12]}"
     rc, out = agent_cli_llm("llm-agent", session=session)

@@ -29,19 +29,11 @@ from mcp.shared.exceptions import MCPError
 from agent_client.mint import mint
 from agent_client.session import SESSION_HEADER, session_id
 
-DEFAULT_GATEWAY_URL = "http://localhost:13000/mcp"
-DEFAULT_STANDALONE_URL = "http://127.0.0.1:14000/mcp"  # k3d maps it to the laptop
+DEFAULT_GATEWAY_URL = "http://localhost:13000/mcp"  # k3d maps agentgateway to the laptop
 
 
-def default_gateway() -> str:
-    """AGENT_GATEWAY (controller | standalone): standalone unless the lab deploys the controller."""
-    return os.environ.get("AGENT_GATEWAY", "controller")
-
-
-def gateway_url(gateway: str | None = None) -> str:
-    """MCP endpoint of the controller-managed gateway or of the standalone one."""
-    if (gateway or default_gateway()) == "standalone":
-        return os.environ.get("STANDALONE_MCP_URL", DEFAULT_STANDALONE_URL)
+def gateway_url() -> str:
+    """agentgateway's MCP endpoint (agent pods set MCP_GATEWAY_URL to the in-cluster Service)."""
     return os.environ.get("MCP_GATEWAY_URL", DEFAULT_GATEWAY_URL)
 
 
@@ -107,12 +99,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--agent", default=os.environ.get("AGENT", "reporting-agent"))
     parser.add_argument("--mode", default="auto", help="auto (2026-07-28) | legacy (handshake)")
-    parser.add_argument(
-        "--gateway",
-        choices=["controller", "standalone"],
-        default=default_gateway(),
-        help="controller-managed or standalone gateway (default: AGENT_GATEWAY, else controller)",
-    )
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="list the tools this agent may use")
     call = sub.add_parser("call", help="call a tool")
@@ -127,9 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"agent": args.agent, "error": f"token exchange failed: {exc}"}))
         return 3
     if args.cmd == "list":
-        version, names = asyncio.run(
-            list_tools(token, args.mode, session, gateway_url(args.gateway))
-        )
+        version, names = asyncio.run(list_tools(token, args.mode, session))
         print(
             json.dumps(
                 {"agent": args.agent, "session": session, "protocol": version, "tools": names}
@@ -144,7 +128,6 @@ def main(argv: list[str] | None = None) -> int:
                 _parse_args(args.args),
                 args.mode,
                 session,
-                url=gateway_url(args.gateway),
             )
         )
     except MCPError as err:

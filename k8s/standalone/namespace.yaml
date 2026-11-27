@@ -1,6 +1,0 @@
-# A second agentgateway in standalone mode (configured by its own file, not by the controller), so its
-# full admin UI works (read-only): LLM Models, Costs, Analytics, Logs, Chat Playground, MCP Playground.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: agentgateway

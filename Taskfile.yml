@@ -1,7 +1,7 @@
 version: '3'
 
-# agentgateway (Kubernetes controller mode) in front of an MCP server, enforcing JWT auth and per-tool
-# RBAC with JWTs minted by Vault identity OIDC, on k3d. Walkthrough: docs/walkthrough.md
+# agentgateway (standalone mode) in front of an MCP server and Claude, enforcing JWT auth, per-tool RBAC and
+# a guardrail with JWTs minted by Vault identity OIDC, on k3d. Walkthrough: docs/walkthrough.md
 
 vars:
   cluster_name: agw-mcp-auth
@@ -9,17 +9,12 @@ vars:
   vault_chart_version: "0.34.1"
   vault_image: hashicorp/vault
   vault_version_tag: "2.2.1"
-  gateway_api_version: v1.6.3
-  agentgateway_version: v1.7.0
+  # agentgateway runs as its own image in standalone mode (pinned in k8s/gateway/deployment.yaml)
   # Dynamic PostgreSQL users for the MCP server (database/roles/mcp-orders)
   db_default_ttl: 10m
   db_max_ttl: 30m
-  # Model agent-llm asks for (the standalone gateway's only model: k8s/standalone/config.yaml)
+  # Model agent-llm asks for (the gateway's only model: k8s/gateway/config.yaml)
   anthropic_model: claude-haiku-5-5
-  # CONTROLLER=true (env or .env) also deploys the controller-managed agentgateway: Gateway API CRDs, the
-  # agentgateway controller and its Gateway, routes and policies (MCP on localhost:13000). Off by default:
-  # the standalone agentgateway (task deploy:standalone) carries LLM and MCP on its own.
-  controller: '{{.CONTROLLER | default "false"}}'
   app_image: localhost/mcp-server:local
   agent_image: localhost/mcp-agent:local
   # CONTAINER_CLI=docker|podman overrides; otherwise the first runtime that answers `info`
@@ -142,7 +137,7 @@ tasks:
   # Workflow
   # ==========================================================================
   all:
-    desc: prerequisites -> cluster -> Vault -> OIDC -> PostgreSQL -> MCP server -> standalone gateway -> agents -> verify (CONTROLLER=true adds the controller-managed gateway)
+    desc: prerequisites -> cluster -> Vault -> OIDC -> PostgreSQL -> MCP server -> agentgateway -> agents -> verify
     cmds:
       - task: deps
       - task: cluster:up
@@ -150,14 +145,8 @@ tasks:
       - task: config:oidc
       - task: install:postgres
       - task: config:db-secret
-      - task: install:gateway-api
-        if: '[ "{{.controller}}" = "true" ]'
-      - task: install:agentgateway
-        if: '[ "{{.controller}}" = "true" ]'
       - task: deploy:mcp-server
       - task: deploy:gateway
-        if: '[ "{{.controller}}" = "true" ]'
-      - task: deploy:standalone
       - task: deploy:agents
       - task: verify
 
@@ -272,20 +261,6 @@ tasks:
   # ==========================================================================
   # agentgateway
   # ==========================================================================
-  install:gateway-api:
-    desc: Install the Gateway API standard CRDs
-    preconditions: *k3d_context
-    cmds:
-      - >-
-        kubectl apply --server-side -f
-        https://github.com/kubernetes-sigs/gateway-api/releases/download/{{.gateway_api_version}}/standard-install.yaml
-
-  install:agentgateway:
-    desc: Helm install the agentgateway CRDs and controller into agentgateway-system
-    preconditions: *k3d_context
-    cmds:
-      - scripts/install-agentgateway.sh {{.agentgateway_version}}
-
   deploy:mcp-server:
     desc: Build/import the image and deploy the MCP server (ns mcp), which verifies Vault JWTs
     preconditions: *k3d_context
@@ -306,13 +281,13 @@ tasks:
       - kubectl exec -n agents deploy/{{.AGENT | default "reporting-agent"}} -- agent-client {{.CLI_ARGS | default "list"}}
 
   config:anthropic:
-    desc: Copy ANTHROPIC_API_KEY from .env into the standalone gateway's Secret and restart it (re-run after changing it)
+    desc: Copy ANTHROPIC_API_KEY from .env into the gateway's Secret and restart it (re-run after changing it)
     preconditions: *k3d_context
     cmds:
       - scripts/anthropic-secret.sh
 
   llm:
-    desc: "Ask Haiku through the standalone gateway from the llm-agent pod (e.g. task llm -- 'Say hello'); LLM_AGENT=orders-agent gets 403"
+    desc: "Ask Haiku through agentgateway from the llm-agent pod (e.g. task llm -- 'Say hello'); LLM_AGENT=orders-agent gets 403"
     preconditions: *k3d_context
     cmds:
       - >-
@@ -321,48 +296,30 @@ tasks:
         {{.CLI_ARGS | default "'Say hello from agentgateway in one sentence.'"}}
 
   deploy:gateway:
-    desc: Apply the Gateway, JWT/access-log policies, MCP backend, route and tool RBAC policy
+    desc: Deploy agentgateway (standalone mode, ns gateway) - LLM, MCP and the read-only admin UI on localhost:13000, model price catalog; rolls it only when its inputs changed
     preconditions: *k3d_context
     cmds:
       - scripts/deploy-gateway.sh
 
-  deploy:standalone:
-    desc: Deploy the standalone agentgateway (ns agentgateway) - LLM and MCP, model price catalog, read-only admin UI (task ui); rolls it only when its inputs changed
-    preconditions: *k3d_context
-    cmds:
-      - scripts/deploy-standalone.sh
-
   ui:
-    desc: Open the standalone agentgateway's admin UI on localhost:16006 and copy its password to the clipboard
+    desc: Open agentgateway's admin UI on localhost:13000/ui/ and copy its password to the clipboard
     preconditions: *k3d_context
     cmds:
       - scripts/ui.sh
 
   ui:password:
-    desc: Set the admin UI login (AGW_UI_USER/AGW_UI_PASSWORD in .env; generated if empty) and restart the standalone gateway
+    desc: Set the admin UI login (AGW_UI_USER/AGW_UI_PASSWORD in .env; generated if empty) and restart the gateway
     preconditions: *k3d_context
     cmds:
       - scripts/ui-password.sh
 
-  config:dump:
-    desc: "Show the controller gateway's live xDS config (CONTROLLER=true only): summary, or task config:dump -- listeners|routes|policies|backends|models|all (or a jq filter)"
-    preconditions: *k3d_context
-    cmds:
-      - scripts/config-dump.sh {{.CLI_ARGS}}
-
   gateway:reload:
-    desc: Restart the agentgateway controller and the standalone gateway so both re-fetch Vault's JWKS (after Vault re-init or unseal)
+    desc: Restart agentgateway so it re-fetches Vault's JWKS (after Vault re-init or unseal)
     preconditions: *k3d_context
     cmds:
-      # The standalone gateway loads the JWKS at start-up (and exits if Vault is unreachable); the
-      # controller (only when deployed) caches it
-      - kubectl rollout restart deploy/agentgateway -n agentgateway
-      - |
-        if kubectl get deploy/agentgateway -n agentgateway-system >/dev/null 2>&1; then
-          kubectl rollout restart deploy/agentgateway -n agentgateway-system
-          kubectl rollout status deploy/agentgateway -n agentgateway-system --timeout=3m
-        fi
-      - kubectl rollout status deploy/agentgateway -n agentgateway --timeout=3m
+      # It loads the JWKS at start-up and exits if Vault is unreachable
+      - kubectl rollout restart deploy/agentgateway -n gateway
+      - kubectl rollout status deploy/agentgateway -n gateway --timeout=3m
 
   verify:
     desc: Policies attached, no-token request gets 401, reporting-agent pod lists its tools
@@ -440,16 +397,16 @@ tasks:
         vars: {K: "access_log"}
 
   demo:llm:
-    desc: Scenarios 26-32 - the standalone gateway's LLM route needs a JWT with role llm; llm-agent gets a Haiku reply (skipped without a key); only the Messages and chat APIs
+    desc: Scenarios 26-32 - the LLM route needs a JWT with role llm; llm-agent gets a Haiku reply (skipped without a key); only the Messages and chat APIs
     cmds:
       - task: demo:run
         vars: {K: "llm"}
 
-  demo:standalone:
-    desc: Scenarios 33-35 - MCP through the standalone gateway has the same policies; its UI needs the login and shows models, agents, sessions and cost
+  demo:gateway:
+    desc: Scenarios 33-35 - MCP calls show in the gateway log with RBAC and guardrail; the UI needs the login and shows models, agents, sessions and cost
     cmds:
       - task: demo:run
-        vars: {K: "standalone"}
+        vars: {K: "test_gateway_"}
 
   demo:run:
     internal: true
@@ -465,14 +422,9 @@ tasks:
       - kubectl logs -f -n mcp deploy/mcp-server
 
   logs:gateway:
-    desc: Follow the agentgateway proxy's JSON access log
+    desc: Follow agentgateway's JSON access log (LLM and MCP requests with agent, role, tool, model, cost)
     cmds:
-      - kubectl logs -f -n agentgateway-system deploy/agentgateway-proxy
-
-  logs:standalone:
-    desc: Follow the standalone agentgateway's JSON log (LLM and MCP requests)
-    cmds:
-      - kubectl logs -f -n agentgateway deploy/agentgateway
+      - kubectl logs -f -n gateway deploy/agentgateway
 
   logs:vault:
     desc: Follow Vault's audit and server log
@@ -496,10 +448,8 @@ tasks:
     cmds:
       - kubectl get nodes
       - kubectl get pods -n vault -o wide 2>/dev/null || true
-      - kubectl get pods -n agentgateway-system -o wide 2>/dev/null || true
       - kubectl get pods -n mcp -o wide 2>/dev/null || true
       - kubectl get pods -n postgres -o wide 2>/dev/null || true
       - kubectl get pods -n agents -o wide 2>/dev/null || true
-      - kubectl get pods -n agentgateway -o wide 2>/dev/null || true
-      - kubectl get gateway,httproute,agentgatewaypolicy,agentgatewaybackend -A 2>/dev/null || true
+      - kubectl get pods -n gateway -o wide 2>/dev/null || true
       - kubectl exec vault-0 -n vault -- vault status 2>/dev/null || true
