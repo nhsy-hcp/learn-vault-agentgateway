@@ -55,15 +55,14 @@ dynamic credential fetched the same way. A third agent calls Claude Haiku throug
 | `task down` | Stops the cluster, keeping its data; afterwards run `task cluster:up` and `task unseal:vault` |
 | `task lint` | Runs every pre-commit hook plus a full-history gitleaks scan |
 | `task test` | Runs the server and client unit tests (no cluster) |
-| `task test:e2e` | Runs the 34 e2e scenarios on the running lab (the live Haiku call is skipped without a key) |
+| `task test:e2e` | Runs the 32 e2e scenarios on the running lab (the live Haiku call is skipped without a key) |
 | `task config:dump` | Shows the proxy's live xDS config (`-- routes`, `policies`, `backends`, `all` or a jq filter) |
 | `task config:anthropic` / `task llm` | Copy `ANTHROPIC_API_KEY` into the gateway's Secret; ask Haiku from the `llm-agent` pod |
-| `task ui` / `task ui:password` | Open the admin UI (localhost:15000) and copy its password; set or generate the login in `.env` |
 | `task test:all` | Unit tests, `verify` and `test:e2e` |
 | `task demo:*` | Runs one scenario group verbosely (see `docs/walkthrough.md`, Scenarios) |
 | `task test:ci` | Runs lint and the unit tests; with `E2E=true`, also builds the lab and runs `test:all` |
 | `task docs:diagrams` | Renders the diagrams (needs Graphviz) |
-| `task clean` | Deletes the cluster, `vault-init.json`, `.env` (UI password) and temporary files |
+| `task clean` | Deletes the cluster, `vault-init.json` and temporary files; keeps `.env` |
 
 For the full list, run `task --list`.
 
@@ -72,6 +71,6 @@ For the full list, run `task --list`.
 1. Run `task deps` first and stop if anything is missing. Scripts must run on macOS `/bin/bash` 3.2, so no
    associative arrays and no `mapfile`.
 2. Run tasks in order. If a step fails, stop and report rather than improvising changes.
-3. Use `localhost:8200` for Vault and `localhost:13000/mcp` for the gateway from the laptop, and
+3. Use `localhost:8200` for Vault and `localhost:13000/mcp` for the gateway from the laptop (`localhost:13000/anthropic` for the LLM route), and
    `kubectl exec vault-0` for Vault configuration.
 4. Vault must be unsealed and `config:oidc` done before `deploy:gateway` (the controller fetches the JWKS).

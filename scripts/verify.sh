@@ -26,9 +26,6 @@ code="$(curl -s -o /dev/null -w '%{http_code}' "${GATEWAY}" -H 'content-type: ap
   -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"server/discover"}')"
 if [ "${code}" = "401" ]; then log "ok    no token -> 401"; else err "no token -> ${code} (want 401)"; fail=1; fi
 
-code="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:15000/ui/)"
-if [ "${code}" = "401" ]; then log "ok    admin UI without login -> 401"; else err "admin UI without login -> ${code} (want 401)"; fail=1; fi
-
 out="$(kubectl exec -n "${AGENTS_NS}" deploy/reporting-agent -- agent-client list)"
 if echo "${out}" | jq -e '.protocol == "2026-07-28" and (.tools | sort) == ["get_order", "list_orders", "whoami"]' >/dev/null; then
   log "ok    reporting-agent pod: ${out}"

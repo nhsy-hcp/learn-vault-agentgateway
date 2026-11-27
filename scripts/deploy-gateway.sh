@@ -14,15 +14,15 @@ GW_NS="agentgateway-system"
 kubectl get deploy/mcp-server -n mcp >/dev/null 2>&1 \
   || { err "mcp/mcp-server missing - run task deploy:mcp-server first"; exit 1; }
 
-# The UI basic-auth Secret must exist before its policy is applied
 kubectl create namespace "${GW_NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-scripts/ui-password.sh
 # Before any route: a malformed ANTHROPIC_API_KEY stops here, not halfway through the apply
 scripts/anthropic-secret.sh
 kubectl apply -f k8s/gateway/
-# Earlier lab revisions proxied the admin server through a Gateway API route; remove those objects
+# Earlier lab revisions exposed the admin UI (a Gateway API route, then a UI gateway with basic auth);
+# remove what is left of them
 kubectl delete agentgatewaypolicy/agentgateway-ui httproute/agentgateway-ui \
-  agentgatewaybackend/agentgateway-admin -n "${GW_NS}" --ignore-not-found >/dev/null
+  agentgatewaybackend/agentgateway-admin secret/agentgateway-ui-htpasswd -n "${GW_NS}" \
+  --ignore-not-found >/dev/null
 kubectl apply -f k8s/mcp-server/backend.yaml -f k8s/mcp-server/route.yaml \
   -f k8s/mcp-server/policy-backend.yaml
 kubectl apply -f k8s/llm/
@@ -43,4 +43,4 @@ kubectl wait --for=jsonpath='{.status.parents[0].conditions[?(@.type=="Accepted"
   httproute/orders-mcp -n mcp --timeout=2m
 kubectl wait --for=jsonpath='{.status.parents[0].conditions[?(@.type=="Accepted")].status}'=True \
   httproute/anthropic -n "${GW_NS}" --timeout=2m
-log "Gateway ready: MCP on http://localhost:13000/mcp, LLM on /anthropic, admin UI on http://localhost:15000/ui/ (task ui)"
+log "Gateway ready: MCP on http://localhost:13000/mcp, LLM on /anthropic (live config: task config:dump)"

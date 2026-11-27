@@ -1,5 +1,5 @@
-# Every request on the MCP listener needs a Vault-issued JWT with aud=mcp-gateway (the admin UI has its
-# own gateway with basic auth, k8s/gateway/parameters.yaml).
+# Every request on the gateway listener (MCP and the LLM route) needs a Vault-issued JWT with
+# aud=mcp-gateway.
 # JWKS is fetched from Vault in-cluster; issuer must match the iss Vault puts in the token.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy

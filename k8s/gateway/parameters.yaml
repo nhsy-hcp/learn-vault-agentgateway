@@ -1,5 +1,6 @@
-# Proxy deployment overrides: fixed NodePorts (k3d maps localhost:13000 -> 30300 for MCP and
-# localhost:15000 -> 31500 for the admin UI), JSON logs, and the UI served on its own gateway.
+# Proxy deployment overrides: a fixed NodePort (k3d maps localhost:13000 -> 30300 for MCP and the LLM
+# route) and JSON logs. The admin endpoint (UI, /config_dump) stays on the pod's loopback
+# 127.0.0.1:15000; `task config:dump` reads the live config through a short-lived port-forward.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
 metadata:
@@ -8,28 +9,6 @@ metadata:
 spec:
   logging:
     format: json
-  # htpasswd line (apr1 hash) from `task ui:password`; expanded into rawConfig below, so the hash is
-  # neither in the repo nor in this resource
-  env:
-    - name: UI_HTPASSWD
-      valueFrom:
-        secretKeyRef:
-          name: agentgateway-ui-htpasswd
-          key: .htaccess
-  # The UI "exposed on a gateway" (agentgateway's ui.gateways / ui.policies). Unlike proxying to the
-  # admin server, a UI gateway serves only the UI and its API: /config_dump, /logging and
-  # /quitquitquit stay on the loopback admin address (127.0.0.1:15000) and are 404 here.
-  rawConfig:
-    gateways:
-      ui-gateway:
-        port: 8081
-    ui:
-      gateways: [ui-gateway]
-      policies:
-        basicAuth:
-          htpasswd: ${UI_HTPASSWD}
-          realm: agentgateway-ui
-          mode: strict
   service:
     spec:
       type: NodePort
@@ -37,7 +16,3 @@ spec:
         - name: http
           port: 8080
           nodePort: 30300
-        - name: ui
-          port: 8081
-          targetPort: 8081
-          nodePort: 31500

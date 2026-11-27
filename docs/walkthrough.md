@@ -20,13 +20,13 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 
 | Step | Task | Result |
 | --- | --- | --- |
-| Cluster | `cluster:up` | k3d `agw-mcp-auth`; host ports 8200 (Vault), 13000 (gateway MCP) and 15000 (admin UI) |
+| Cluster | `cluster:up` | k3d `agw-mcp-auth`; host ports 8200 (Vault) and 13000 (gateway: MCP and the LLM route) |
 | Vault | `install` (= `install:vault`, `init:vault`, `unseal:vault`, `config:vault`) | Vault CE 2.2.1, single-node Raft, unsealed, audit to stdout |
 | Identity | `config:oidc` | `auth/kubernetes`, one role and entity per agent, OIDC key `agents`, roles `mcp-gateway`, `mcp-gateway-short`, `other-service` |
 | Database | `install:postgres`, `config:db-secret` | Database `orders`, connection `orders` (root rotated), role `mcp-orders`, Kubernetes auth role `mcp-server` |
 | Gateway | `install:gateway-api`, `install:agentgateway` | Gateway API CRDs v1.6.3, agentgateway v1.7.0 controller |
 | Server | `deploy:mcp-server` | Images built and imported; `mcp/mcp-server` with its own ServiceAccount |
-| Policies | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough; Anthropic backend, route and policies with the key Secret (`config:anthropic`); admin UI gateway and its login (`ui:password`) |
+| Policies | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough; Anthropic backend, route and policies with the key Secret (`config:anthropic`) |
 | Agents | `deploy:agents`, `verify` | `agents/orders-agent`, `agents/reporting-agent` and `agents/llm-agent` pods |
 
 ## The identities
@@ -59,7 +59,7 @@ The JWT claims template:
 | `AgentgatewayPolicy accesslog-agent` | `k8s/gateway/policy-accesslog.yaml` | Adds `agent`, `agent_role`, `mcp_method`, `mcp_tool`, `mcp_protocol` to the access log |
 | `AgentgatewayPolicy orders-mcp` | `k8s/mcp-server/policy-backend.yaml` | Tool RBAC, bulk-export guardrail, JWT passthrough to the server |
 | `AgentgatewayPolicy anthropic-rbac`, `anthropic-backend` | `k8s/llm/policy.yaml` | LLM route only for `role: llm`; Anthropic key from a Secret; `/v1/messages` handled as Messages traffic |
-| `AgentgatewayParameters agentgateway-proxy` | `k8s/gateway/parameters.yaml` | NodePorts, JSON logs, and the admin UI on its own gateway (`rawConfig`: `ui.gateways`, `ui.policies.basicAuth`) |
+| `AgentgatewayParameters agentgateway-proxy` | `k8s/gateway/parameters.yaml` | NodePort 30300 and JSON logs |
 | `NetworkPolicy` | `k8s/mcp-server/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | Only the proxy reaches the server; only the server and Vault reach PostgreSQL |
 
 The RBAC rule is one CEL expression, because the entries in `matchExpressions` are ANDed:
@@ -95,12 +95,11 @@ Only `/anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens` are rout
 endpoint (models, batches, files) gets 404, so an llm JWT cannot use batches to get around the model pin.
 
 Without a key the route still deploys and the gateway checks work. `task config:anthropic` then deletes the
-Secret, and live calls get `401 x-api-key header is required` from Anthropic. The access log records `agent`, `agent_role`, `gen_ai.request.model`,
-`gen_ai.response.model` and `gen_ai.usage.*` for each LLM call.
+Secret, and live calls get `401 x-api-key header is required` from Anthropic.
 
-The admin UI's **LLM → Models** page stays empty, and the Chat Playground is not offered. In controller mode
-the UI only shows `AgentgatewayModel` resources there, and this lab uses an `AgentgatewayBackend` behind an
-HTTPRoute. The route is listed under **Traffic → Routes** (`agentgateway-system/anthropic`).
+The access log records `agent`, `agent_role`, `gen_ai.request.model`, `gen_ai.response.model`,
+`gen_ai.usage.*` and the cost in USD (`agw.ai.usage.cost.total`, from the proxy's built-in model prices) for
+each LLM call.
 
 ## The database
 
@@ -130,13 +129,6 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
 
 ## Watching the demo
 
-- Admin UI: `task ui` opens http://localhost:15000/ui/ and copies the password to the clipboard (`pbcopy`); sign
-  in as `admin`. The password is `AGW_UI_PASSWORD` in `.env` (`task ui:password` generates it if empty and restarts
-  the proxy; the cluster stores only an apr1 hash, which reaches the proxy as an env var from a Secret).
-  The UI is exposed on its own gateway, as agentgateway intends (`ui.gateways` and `ui.policies` in the proxy's
-  `rawConfig`): k3d maps host port 15000 to NodePort 31500 on that gateway, so no `kubectl port-forward` is
-  needed. The UI gateway serves only the UI and its API; `/config_dump`, `/logging` and `/quitquitquit` stay on
-  the admin address, 127.0.0.1:15000 inside the pod.
 - Gateway: `task logs:gateway` prints one JSON line per request with `agent`, `agent_role`, `mcp_method`,
   `mcp_tool` and `mcp_protocol`, and for LLM calls the `gen_ai.*` model and token fields.
 - Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
@@ -145,7 +137,9 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
 - Live gateway config (what the controller pushed over xDS): `task config:dump` prints a summary;
   `task config:dump -- routes` (or `listeners`, `policies`, `backends`, `models`, `all`, or any jq filter) shows
   the detail. It port-forwards to the proxy's loopback admin port for the one request and saves
-  `.tmp/config-dump.json`.
+  `.tmp/config-dump.json`. The lab does not expose agentgateway's admin UI: in controller (xDS) mode it is a
+  read-only view of this same config (its LLM playground, providers, costs and MCP pages need a standalone,
+  file-configured proxy).
 
 Run the agents yourself:
 
@@ -172,10 +166,9 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 21 | `task demo:audit` | The access-log line names agent, role, tool and protocol |
 | 22-24 | `task demo:db` | The server's user is a Vault `v-…` user with an expiry, can only read orders and update status, and Vault has rotated the bootstrap admin password |
 | 25 | `task demo:db-revoke` | Revoking the server's leases drops its user; the next tool call gets a new one |
-| 26, 27 | `task demo:ui` | The admin UI needs the htpasswd login; the UI gateway serves no admin API (`/config_dump`, `POST /logging`: 404) |
-| 28-34 | `task demo:llm` | The LLM route: `401` without a JWT, `403` for reader and operator, no MCP tools for `role: llm`, a Haiku reply with the model pinned (skipped without a key), no key in any agent pod, the access log names agent, model and tokens, and other Anthropic endpoints (models, batches, files) get `404` |
+| 26-32 | `task demo:llm` | The LLM route: `401` without a JWT, `403` for reader and operator, no MCP tools for `role: llm`, a Haiku reply with the model pinned (skipped without a key), no key in any agent pod, the access log names agent, model and tokens, and other Anthropic endpoints (models, batches, files) get `404` |
 
-`task test:e2e` runs all 34 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
+`task test:e2e` runs all 32 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
 unit tests and `verify`.
 
 ## After a laptop restart
@@ -190,5 +183,5 @@ it is unsealed.
 ## Tear down
 
 ```bash
-task clean   # deletes the cluster, vault-init.json and .env with the UI password (asks first)
+task clean   # deletes the cluster and vault-init.json, keeps .env (asks first)
 ```

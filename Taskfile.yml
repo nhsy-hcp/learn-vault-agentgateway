@@ -117,11 +117,11 @@ tasks:
       - rm -f .tmp/{{.CONTEXT}}-image.tar
 
   clean:
-    desc: Delete the k3d cluster, Vault init data, .env (UI password, Anthropic API key) and temporary files
-    prompt: This deletes the cluster, vault-init.json and .env (including your ANTHROPIC_API_KEY). Continue?
+    desc: Delete the k3d cluster, Vault init data and temporary files (.env and your settings are kept)
+    prompt: This deletes the cluster and vault-init.json (.env is kept). Continue?
     cmds:
       - k3d cluster delete {{.cluster_name}} || true
-      - rm -f vault-init.json .env .env.bak
+      - rm -f vault-init.json
       - rm -rf .tmp/* app/.pytest_cache app/.ruff_cache client/.pytest_cache client/.ruff_cache
 
   up:
@@ -318,37 +318,6 @@ tasks:
     cmds:
       - scripts/deploy-gateway.sh
 
-  ui:password:
-    desc: Set the admin UI login (AGW_UI_USER/AGW_UI_PASSWORD in .env; generated if empty) as an htpasswd Secret
-    preconditions: *k3d_context
-    cmds:
-      - scripts/ui-password.sh
-
-  ui:
-    desc: Open the agentgateway admin UI and copy its password to the clipboard (k3d NodePort, no port-forward)
-    silent: true
-    cmds:
-      - |
-        url="http://localhost:15000/ui/"
-        echo "URL:      ${url}"
-        echo "User:     ${AGW_UI_USER:-admin}"
-        if [ -z "${AGW_UI_PASSWORD:-}" ]; then
-          echo "Password: not set - run task ui:password (or task deploy:gateway) first"
-          exit 1
-        fi
-        # printf is a shell builtin: the password never appears in a process argument list
-        if command -v pbcopy >/dev/null 2>&1; then
-          printf '%s' "${AGW_UI_PASSWORD}" | pbcopy
-          echo "Password: copied to the clipboard (AGW_UI_PASSWORD in .env)"
-        else
-          echo "Password: AGW_UI_PASSWORD in .env (pbcopy not available)"
-        fi
-        if command -v open >/dev/null 2>&1; then
-          open "${url}"
-        elif command -v xdg-open >/dev/null 2>&1; then
-          xdg-open "${url}" >/dev/null 2>&1
-        fi
-
   config:dump:
     desc: "Show the proxy's live xDS config: summary, or task config:dump -- listeners|routes|policies|backends|models|all (or a jq filter)"
     preconditions: *k3d_context
@@ -437,14 +406,8 @@ tasks:
       - task: demo:run
         vars: {K: "access_log"}
 
-  demo:ui:
-    desc: Scenarios 26, 27 - the admin UI on localhost:15000 needs the htpasswd login; its gateway serves no admin API
-    cmds:
-      - task: demo:run
-        vars: {K: "ui_"}
-
   demo:llm:
-    desc: Scenarios 28-34 - the LLM route needs a JWT with role llm; llm-agent gets a Haiku reply (skipped without a key); only the Messages API is routed
+    desc: Scenarios 26-32 - the LLM route needs a JWT with role llm; llm-agent gets a Haiku reply (skipped without a key); only the Messages API is routed
     cmds:
       - task: demo:run
         vars: {K: "llm"}

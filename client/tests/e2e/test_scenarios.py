@@ -1,4 +1,4 @@
-"""End-to-end scenarios S1-S34 on the running lab; `task demo:<group>` runs one group verbosely."""
+"""End-to-end scenarios S1-S32 on the running lab; `task demo:<group>` runs one group verbosely."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import os
 import subprocess
 import time
 import uuid
-from pathlib import Path
 
 import httpx
 import pytest
@@ -433,43 +432,6 @@ def test_db_revoke_recovers_with_new_user(orders_token):
     assert after.startswith("v-") and after != before
 
 
-# --- agentgateway admin UI -----------------------------------------------------------------------
-
-UI_URL = "http://localhost:15000"
-
-
-def ui_login() -> tuple[str, str]:
-    """AGW_UI_USER / AGW_UI_PASSWORD from the environment or the project's .env."""
-    values = {k: os.environ[k] for k in ("AGW_UI_USER", "AGW_UI_PASSWORD") if os.environ.get(k)}
-    env_file = Path(__file__).resolve().parents[3] / ".env"
-    if env_file.is_file():
-        for line in env_file.read_text().splitlines():
-            key, _, value = line.removeprefix("export ").partition("=")
-            value = value.strip().strip("'\"")  # same as dotenv: optional surrounding quotes
-            if key in ("AGW_UI_USER", "AGW_UI_PASSWORD") and value:
-                values.setdefault(key, value)
-    return values.get("AGW_UI_USER", "admin"), values["AGW_UI_PASSWORD"]
-
-
-def test_ui_requires_basic_auth():
-    """S26: the admin UI on localhost:15000 (k3d NodePort) needs the htpasswd login."""
-    assert httpx.get(f"{UI_URL}/ui/", timeout=10).status_code == 401
-    assert httpx.get(f"{UI_URL}/ui/", auth=("admin", "wrong"), timeout=10).status_code == 401
-    resp = httpx.get(f"{UI_URL}/ui/", auth=ui_login(), timeout=10, follow_redirects=True)
-    assert resp.status_code == 200
-    assert "html" in resp.headers.get("content-type", "")
-
-
-def test_ui_gateway_serves_no_admin_api():
-    """S27: the UI gateway serves only the UI; the admin API stays on the proxy's loopback."""
-    auth = ui_login()
-    assert httpx.get(f"{UI_URL}/config_dump", auth=auth, timeout=10).status_code == 404
-    resp = httpx.post(f"{UI_URL}/logging?level=debug", auth=auth, timeout=10)
-    assert resp.status_code == 404
-    resp = httpx.post(f"{UI_URL}/quitquitquit", auth=auth, timeout=10)
-    assert resp.status_code == 404
-
-
 # --- LLM route (Anthropic through agentgateway) -------------------------------------------------
 
 LLM_URL = os.environ.get("ANTHROPIC_BASE_URL", llm.DEFAULT_BASE_URL)
@@ -500,12 +462,12 @@ def llm_post(token: str | None, body: dict | None = None) -> httpx.Response:
 
 
 def test_llm_no_token_401():
-    """S28: the LLM route needs a Vault JWT like the MCP route."""
+    """S26: the LLM route needs a Vault JWT like the MCP route."""
     assert llm_post(None).status_code == 401
 
 
 def test_llm_wrong_role_403(reporting_token, orders_token):
-    """S29: valid JWTs whose role is not llm (reader, operator) are refused by the gateway."""
+    """S27: valid JWTs whose role is not llm (reader, operator) are refused by the gateway."""
     for token in (reporting_token, orders_token):
         resp = llm_post(token)
         assert (resp.status_code, resp.text) == (403, "authorization failed")
@@ -514,7 +476,7 @@ def test_llm_wrong_role_403(reporting_token, orders_token):
 
 
 def test_llm_agent_has_no_mcp_tools(llm_token):
-    """S30: role llm may use only the LLM route; the MCP backend lists no tools for it."""
+    """S28: role llm may use only the LLM route; the MCP backend lists no tools for it."""
     assert tool_names(llm_token) == set()
 
 
@@ -529,7 +491,7 @@ def agent_cli_llm(agent: str, *prompt: str) -> tuple[int, dict]:
 
 @needs_key
 def test_llm_agent_pod_gets_haiku_reply(llm_token):
-    """S31: llm-agent gets a Haiku reply; the gateway pins the model whatever the caller asks."""
+    """S29: llm-agent gets a Haiku reply; the gateway pins the model whatever the caller asks."""
     rc, out = agent_cli_llm("llm-agent")
     assert (rc, out["model"], out["stop_reason"]) == (0, "claude-haiku-5-5", "end_turn")
     assert out["text"].strip()
@@ -539,7 +501,7 @@ def test_llm_agent_pod_gets_haiku_reply(llm_token):
 
 
 def test_llm_key_never_reaches_agents():
-    """S32: no agent pod has the Anthropic key, and no agent ServiceAccount may read its Secret."""
+    """S30: no agent pod has the Anthropic key, and no agent ServiceAccount may read its Secret."""
     check = "import os; print('ANTHROPIC_API_KEY' in os.environ)"
     for agent in ("llm-agent", "orders-agent", "reporting-agent"):
         out = kubectl("exec", "-n", "agents", f"deploy/{agent}", "--", "python", "-c", check)
@@ -564,7 +526,7 @@ def _llm_calls(max_tokens: int) -> list[dict]:
 
 
 def test_llm_access_log_has_agent_and_model(llm_token):
-    """S33: the access log names the agent and role of an LLM call (with a key: model, tokens)."""
+    """S31: the access log names the agent and role of an LLM call (with a key: model, tokens)."""
     # A max_tokens value no other test uses marks this request's log line (no clock comparison)
     marker = 100 + uuid.uuid4().int % 900
     resp = llm_post(llm_token, MESSAGE | {"max_tokens": marker})
@@ -585,7 +547,7 @@ def test_llm_access_log_has_agent_and_model(llm_token):
 
 
 def test_llm_only_messages_api_routed(llm_token):
-    """S34: other Anthropic endpoints have no route, so batches cannot bypass the model pin."""
+    """S32: other Anthropic endpoints have no route, so batches cannot bypass the model pin."""
     headers = {"authorization": f"Bearer {llm_token}", "anthropic-version": "2023-06-01"}
     for path in ("/v1/models", "/v1/messages/batches", "/v1/files"):
         assert httpx.get(f"{LLM_URL}{path}", headers=headers, timeout=15).status_code == 404
