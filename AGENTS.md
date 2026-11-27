@@ -53,12 +53,12 @@ dynamic credential fetched the same way. The walkthrough is `docs/walkthrough.md
 | `task lint` | Runs every pre-commit hook plus a full-history gitleaks scan |
 | `task test` | Runs the server and client unit tests (no cluster) |
 | `task test:e2e` | Runs the 27 e2e scenarios on the running lab |
-| `task ui` / `task ui:password` | Admin UI URL and login (localhost:15000, basic auth from `.env`) |
+| `task ui` / `task ui:password` | Open the admin UI (localhost:15000) and copy its password; set or generate the login in `.env` |
 | `task test:all` | Unit tests, `verify` and `test:e2e` |
 | `task demo:*` | Runs one scenario group verbosely (see `docs/walkthrough.md`, Scenarios) |
 | `task test:ci` | Runs lint and the unit tests; with `E2E=true`, also builds the lab and runs `test:all` |
 | `task docs:diagrams` | Renders the diagrams (needs Graphviz) |
-| `task clean` | Deletes the cluster, `vault-init.json` and temporary files |
+| `task clean` | Deletes the cluster, `vault-init.json`, `.env` (UI password) and temporary files |
 
 For the full list, run `task --list`.
 

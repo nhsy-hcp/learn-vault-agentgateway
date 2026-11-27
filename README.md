@@ -33,7 +33,7 @@ task test:all         # unit tests, verify and all 27 e2e scenarios: the one-com
 task demo:rbac        # readers list and get orders; only operators cancel
 task demo:db-revoke   # revoke the server's database user; the next call recovers with a new one
 task logs:gateway     # follow the gateway access log: agent, role, tool, protocol
-task ui               # admin UI on http://localhost:15000/ui/ (login generated into .env)
+task ui               # open the admin UI (localhost:15000) and copy its password to the clipboard
 ```
 
 After a laptop restart, run `task cluster:up && task unseal:vault`. To delete everything, run `task clean`.

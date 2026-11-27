@@ -18,14 +18,22 @@ if [ -z "${PASSWORD}" ]; then
   # printf is a shell builtin, so the password never appears in a process argument list
   mkdir -p .tmp
   tmp="$(mktemp .tmp/env.XXXXXX)"
-  { grep -v '^export AGW_UI_PASSWORD=' .env || true; printf 'export AGW_UI_PASSWORD=%s\n' "${PASSWORD}"; } > "${tmp}"
+  { grep -Ev '^(export )?AGW_UI_PASSWORD=' .env || true; printf 'export AGW_UI_PASSWORD=%s\n' "${PASSWORD}"; } > "${tmp}"
   chmod 600 "${tmp}"
   mv "${tmp}" .env
   log "Generated an admin UI password and saved it to .env (AGW_UI_PASSWORD)"
 fi
 
+chmod 600 .env
 hash="$(printf '%s' "${PASSWORD}" | openssl passwd -apr1 -stdin)"
 printf '%s:%s\n' "${USER_NAME}" "${hash}" \
   | kubectl create secret generic agentgateway-ui-htpasswd -n "${NS}" --from-file=.htaccess=/dev/stdin \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 log "Secret ${NS}/agentgateway-ui-htpasswd holds the hash for user ${USER_NAME}"
+
+# The proxy reads the hash from an env var at start-up: restart it when it is already running
+if kubectl get deploy/agentgateway-proxy -n "${NS}" >/dev/null 2>&1; then
+  kubectl rollout restart deploy/agentgateway-proxy -n "${NS}" >/dev/null
+  kubectl rollout status deploy/agentgateway-proxy -n "${NS}" --timeout=3m >/dev/null
+  log "Restarted agentgateway-proxy to load the new login"
+fi

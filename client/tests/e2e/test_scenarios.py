@@ -9,7 +9,6 @@ import os
 import subprocess
 import time
 import uuid
-from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -290,37 +289,31 @@ def test_bypass_blocked_by_networkpolicy():
     assert probe_from_proxy_pod() == "401"
 
 
+def _agent_calls() -> list[dict]:
+    logs = kubectl("logs", "-n", "agentgateway-system", "deploy/agentgateway-proxy", "--tail=500")
+    entries = [json.loads(ln) for ln in logs.stdout.splitlines() if ln.startswith("{")]
+    return [
+        e
+        for e in entries
+        if e.get("mcp_method") == "tools/call"
+        and e.get("agent") == "orders-agent"
+        and e.get("mcp_tool") == "whoami"
+    ]
+
+
 def test_log_access_log_has_agent_identity(orders_token):
     """S21: the access log names the agent, its role, the tool and the protocol of a tools/call."""
-    since = time.time()
+    before = len(_agent_calls())  # counted, not timed: the cluster clock may differ from the laptop
     rpc(orders_token, "tools/call", **WHOAMI)
     deadline = time.time() + 30
     while time.time() < deadline:
-        logs = kubectl(
-            "logs", "-n", "agentgateway-system", "deploy/agentgateway-proxy", "--since=1m"
-        )
-        entries = [json.loads(ln) for ln in logs.stdout.splitlines() if ln.startswith("{")]
-        calls = [
-            e
-            for e in entries
-            if e.get("mcp_method") == "tools/call"
-            and e.get("agent") == "orders-agent"
-            and _ts(e["time"]) >= since - 1
-        ]
-        if calls:
+        calls = _agent_calls()
+        if len(calls) > before:
             last = calls[-1]
-            assert (last["agent_role"], last["mcp_protocol"], last["mcp_tool"]) == (
-                "operator",
-                MODERN,
-                "whoami",
-            )
+            assert (last["agent_role"], last["mcp_protocol"]) == ("operator", MODERN)
             return
         time.sleep(2)
-    pytest.fail("no access-log entry for the orders-agent tools/call")
-
-
-def _ts(value: str) -> float:
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    pytest.fail("no new access-log entry for the orders-agent tools/call")
 
 
 # --- PostgreSQL dynamic credentials ------------------------------------------------------------
@@ -399,6 +392,35 @@ def test_db_root_password_rotated():
         timeout=60,
     )
     assert "password authentication failed" in out.stdout
+    # The superuser has no password at all after bootstrap: network logins as postgres fail too
+    pg = kubectl(
+        "get",
+        "secret",
+        "postgres-credentials",
+        "-n",
+        "postgres",
+        "-o",
+        "jsonpath={.data.postgres-password}",
+    ).stdout
+    out = subprocess.run(
+        [
+            "kubectl",
+            "exec",
+            "-i",
+            "-n",
+            "mcp",
+            "deploy/mcp-server",
+            "--",
+            "python",
+            "-c",
+            ROTATED_CHECK.replace("vault_admin", "postgres"),
+        ],
+        input=base64.b64decode(pg).decode(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "password authentication failed" in out.stdout
 
 
 def test_db_revoke_recovers_with_new_user(orders_token):
@@ -422,6 +444,7 @@ def ui_login() -> tuple[str, str]:
     if env_file.is_file():
         for line in env_file.read_text().splitlines():
             key, _, value = line.removeprefix("export ").partition("=")
+            value = value.strip().strip("'\"")  # same as dotenv: optional surrounding quotes
             if key in ("AGW_UI_USER", "AGW_UI_PASSWORD") and value:
                 values.setdefault(key, value)
     return values.get("AGW_UI_USER", "admin"), values["AGW_UI_PASSWORD"]
@@ -436,9 +459,11 @@ def test_ui_requires_basic_auth():
     assert "html" in resp.headers.get("content-type", "")
 
 
-def test_ui_admin_api_read_only():
-    """S27: logged in, config_dump is readable but state-changing admin calls are refused."""
+def test_ui_gateway_serves_no_admin_api():
+    """S27: the UI gateway serves only the UI; the admin API stays on the proxy's loopback."""
     auth = ui_login()
-    assert httpx.get(f"{UI_URL}/config_dump", auth=auth, timeout=10).status_code == 200
+    assert httpx.get(f"{UI_URL}/config_dump", auth=auth, timeout=10).status_code == 404
     resp = httpx.post(f"{UI_URL}/logging?level=debug", auth=auth, timeout=10)
-    assert resp.status_code == 403
+    assert resp.status_code == 404
+    resp = httpx.post(f"{UI_URL}/quitquitquit", auth=auth, timeout=10)
+    assert resp.status_code == 404

@@ -17,10 +17,3 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
-    # Admin UI, proxied to the proxy's own loopback admin server (k8s/gateway/ui.yaml)
-    - name: ui
-      protocol: HTTP
-      port: 8081
-      allowedRoutes:
-        namespaces:
-          from: Same

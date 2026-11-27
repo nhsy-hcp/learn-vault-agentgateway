@@ -23,7 +23,7 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 | Database | `install:postgres`, `config:db-secret` | Database `orders`, connection `orders` (root rotated), role `mcp-orders`, Kubernetes auth role `mcp-server` |
 | Gateway | `install:gateway-api`, `install:agentgateway` | Gateway API CRDs v1.6.3, agentgateway v1.7.0 controller |
 | Server | `deploy:mcp-server` | Images built and imported; `mcp/mcp-server` with its own ServiceAccount |
-| Policies | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough; admin UI listener and its login (`ui:password`) |
+| Policies | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough; admin UI gateway and its login (`ui:password`) |
 | Agents | `deploy:agents`, `verify` | `agents/orders-agent` and `agents/reporting-agent` pods |
 
 ## The identities
@@ -54,7 +54,7 @@ The JWT claims template:
 | `AgentgatewayPolicy jwt-vault` | `k8s/gateway/policy-jwt.yaml` | Strict JWT auth: issuer and audience pinned, JWKS from Vault in-cluster |
 | `AgentgatewayPolicy accesslog-agent` | `k8s/gateway/policy-accesslog.yaml` | Adds `agent`, `agent_role`, `mcp_method`, `mcp_tool`, `mcp_protocol` to the access log |
 | `AgentgatewayPolicy orders-mcp` | `k8s/mcp-server/policy-backend.yaml` | Tool RBAC, bulk-export guardrail, JWT passthrough to the server |
-| `AgentgatewayPolicy agentgateway-ui` | `k8s/gateway/ui.yaml` | Basic auth (htpasswd Secret) and GET/HEAD only on the admin UI listener |
+| `AgentgatewayParameters agentgateway-proxy` | `k8s/gateway/parameters.yaml` | NodePorts, JSON logs, and the admin UI on its own gateway (`rawConfig`: `ui.gateways`, `ui.policies.basicAuth`) |
 | `NetworkPolicy` | `k8s/mcp-server/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | Only the proxy reaches the server; only the server and Vault reach PostgreSQL |
 
 The RBAC rule is one CEL expression, because the entries in `matchExpressions` are ANDed:
@@ -92,12 +92,13 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
 
 ## Watching the demo
 
-- Admin UI: `task ui` prints the URL and login. Open http://localhost:15000/ui/ and sign in as `admin` with
-  `AGW_UI_PASSWORD` from `.env` (`task ui:password` generates it if empty; the cluster stores only an apr1 hash).
-  k3d maps host port 15000 to NodePort 31500 on the gateway's `ui` listener, which proxies to the admin server on
-  the proxy's own loopback (127.0.0.1:15000), so no `kubectl port-forward` is needed. The UI is read-only, and the
-  listener allows only GET and HEAD, so the admin API's `POST /logging` and `/quitquitquit` are refused.
-
+- Admin UI: `task ui` opens http://localhost:15000/ui/ and copies the password to the clipboard (`pbcopy`); sign
+  in as `admin`. The password is `AGW_UI_PASSWORD` in `.env` (`task ui:password` generates it if empty and restarts
+  the proxy; the cluster stores only an apr1 hash, which reaches the proxy as an env var from a Secret).
+  The UI is exposed on its own gateway, as agentgateway intends (`ui.gateways` and `ui.policies` in the proxy's
+  `rawConfig`): k3d maps host port 15000 to NodePort 31500 on that gateway, so no `kubectl port-forward` is
+  needed. The UI gateway serves only the UI and its API; `/config_dump`, `/logging` and `/quitquitquit` stay on
+  the admin address, 127.0.0.1:15000 inside the pod.
 - Gateway: `task logs:gateway` prints one JSON line per request with `agent`, `agent_role`, `mcp_method`,
   `mcp_tool` and `mcp_protocol`.
 - Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
@@ -129,7 +130,7 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 21 | `task demo:audit` | The access-log line names agent, role, tool and protocol |
 | 22-24 | `task demo:db` | The server's user is a Vault `v-…` user with an expiry, can only read orders and update status, and Vault has rotated the bootstrap admin password |
 | 25 | `task demo:db-revoke` | Revoking the server's leases drops its user; the next tool call gets a new one |
-| 26, 27 | `task demo:ui` | The admin UI needs the htpasswd login; `config_dump` is readable, `POST /logging` is refused |
+| 26, 27 | `task demo:ui` | The admin UI needs the htpasswd login; the UI gateway serves no admin API (`/config_dump`, `POST /logging`: 404) |
 
 `task test:e2e` runs all 27 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
 unit tests and `verify`.
@@ -146,5 +147,5 @@ it is unsealed.
 ## Tear down
 
 ```bash
-task clean   # deletes the cluster and vault-init.json (asks first)
+task clean   # deletes the cluster, vault-init.json and .env with the UI password (asks first)
 ```

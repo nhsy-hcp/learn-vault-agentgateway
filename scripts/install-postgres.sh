@@ -12,8 +12,9 @@ DIR="vault/postgres"
 
 kubectl create namespace "${NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
-# Generated once and never printed. vault_admin's password is rotated by Vault (rotate-root) later,
-# so only Vault knows it; the postgres superuser password is used only by kubectl exec for admin.
+# Generated once and never printed. vault_admin's password is rotated by Vault (rotate-root) later, so
+# only Vault knows it; the postgres superuser's is used only during init, then removed by the
+# bootstrap SQL (PASSWORD NULL), so the superuser works only via kubectl exec inside the pod.
 if kubectl get secret postgres-credentials -n "${NS}" >/dev/null 2>&1; then
   log "Secret postgres-credentials already exists"
 else

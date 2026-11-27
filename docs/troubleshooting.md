@@ -17,3 +17,6 @@
 | `config:db-secret` fails with `auth/kubernetes/ missing` | Run out of order | `task config:oidc` first, then `task config:db-secret` |
 | Tool calls fail and the server logs `db_login_failed` repeatedly | Vault sealed, or the `mcp-server` Kubernetes auth role or `database/roles/mcp-orders` missing | `task unseal:vault`, then `task config:db-secret` |
 | `database/config/orders` keeps the old password after PostgreSQL was recreated | The connection is only written once; its root password was rotated for the old database | `task clean && task all` (or delete `database/config/orders` and re-run `task config:db-secret`) |
+| UI Settings says "UI policies require the UI to be exposed on a gateway" | You opened the UI on the admin address (e.g. a `kubectl port-forward` to 15000) instead of the UI gateway | Use http://localhost:15000/ui/ (`task ui`), which is the UI gateway with `ui.policies` |
+| UI login fails after `task ui:password` | The proxy reads the hash at start-up | `task ui:password` restarts it; otherwise `kubectl rollout restart deploy/agentgateway-proxy -n agentgateway-system` |
+| http://localhost:15000 refuses connections from another machine | Host ports are bound to 127.0.0.1 only | By design; use the laptop itself |

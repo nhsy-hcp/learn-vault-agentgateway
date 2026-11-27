@@ -11,7 +11,6 @@ vars:
   vault_version_tag: "2.2.1"
   gateway_api_version: v1.6.3
   agentgateway_version: v1.7.0
-  postgres_image: postgres:16-alpine
   # Dynamic PostgreSQL users for the MCP server (database/roles/mcp-orders)
   db_default_ttl: 10m
   db_max_ttl: 30m
@@ -309,13 +308,29 @@ tasks:
       - scripts/ui-password.sh
 
   ui:
-    desc: Show the agentgateway admin UI URL and login (read-only UI, via k3d NodePort, no port-forward)
+    desc: Open the agentgateway admin UI and copy its password to the clipboard (k3d NodePort, no port-forward)
     silent: true
     cmds:
       - |
-        echo "URL:      http://localhost:15000/ui/"
+        url="http://localhost:15000/ui/"
+        echo "URL:      ${url}"
         echo "User:     ${AGW_UI_USER:-admin}"
-        echo "Password: AGW_UI_PASSWORD in .env (task ui:password to set or generate it)"
+        if [ -z "${AGW_UI_PASSWORD:-}" ]; then
+          echo "Password: not set - run task ui:password (or task deploy:gateway) first"
+          exit 1
+        fi
+        # printf is a shell builtin: the password never appears in a process argument list
+        if command -v pbcopy >/dev/null 2>&1; then
+          printf '%s' "${AGW_UI_PASSWORD}" | pbcopy
+          echo "Password: copied to the clipboard (AGW_UI_PASSWORD in .env)"
+        else
+          echo "Password: AGW_UI_PASSWORD in .env (pbcopy not available)"
+        fi
+        if command -v open >/dev/null 2>&1; then
+          open "${url}"
+        elif command -v xdg-open >/dev/null 2>&1; then
+          xdg-open "${url}" >/dev/null 2>&1
+        fi
 
   gateway:reload:
     desc: Restart the agentgateway controller so it re-fetches Vault's JWKS (after Vault re-init)
@@ -400,7 +415,7 @@ tasks:
         vars: {K: "access_log"}
 
   demo:ui:
-    desc: Scenarios 26, 27 - the admin UI on localhost:15000 needs the htpasswd login and is read-only
+    desc: Scenarios 26, 27 - the admin UI on localhost:15000 needs the htpasswd login; its gateway serves no admin API
     cmds:
       - task: demo:run
         vars: {K: "ui_"}

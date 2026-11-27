@@ -5,6 +5,7 @@ import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_server.server import create_app, current_claims, make_tools
 from mcp_server.store import MemoryStore
@@ -143,7 +144,7 @@ def test_cancel_order_records_calling_agent():
     *_, cancel_order, _ = make_tools(store)
 
     async def run():
-        current_claims.set({"agent": "orders-agent"})
+        current_claims.set({"agent": "orders-agent", "role": "operator"})
         return await cancel_order(1)
 
     order = asyncio.run(run())
@@ -187,3 +188,16 @@ def test_modern_header_body_mismatch_rejected():
 def test_modern_missing_token_rejected():
     body, headers = modern(4, "server/discover")
     assert post(body, key=None, extra=headers).status_code == 401
+
+
+def test_cancel_order_refused_for_reader_even_past_the_gateway():
+    store = MemoryStore()
+    *_, cancel_order, _ = make_tools(store)
+
+    async def run():
+        current_claims.set({"agent": "reporting-agent", "role": "reader"})
+        return await cancel_order(1)
+
+    with pytest.raises(ToolError, match="requires role operator"):
+        asyncio.run(run())
+    assert store.orders[1]["status"] == "pending"

@@ -47,7 +47,11 @@ def make_tools(store: Store) -> list[Callable[..., Any]]:
 
     async def cancel_order(order_id: int) -> Order:
         """Cancel a pending order; the calling agent is recorded in cancelled_by."""
-        agent = str((current_claims.get() or {}).get("agent", "unknown"))
+        claims = current_claims.get() or {}
+        # Defence in depth: the gateway already hides this tool from non-operators
+        if claims.get("role") != "operator":
+            raise ToolError("cancel_order requires role operator")
+        agent = str(claims.get("agent", "unknown"))
         try:
             order = await anyio.to_thread.run_sync(store.cancel_order, order_id, agent)
         except OrderNotCancellable as exc:

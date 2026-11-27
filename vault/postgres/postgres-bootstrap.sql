@@ -47,3 +47,7 @@ CREATE TABLE payments.card_tokens (
   token text NOT NULL
 );
 INSERT INTO payments.card_tokens (token) VALUES ('CANARY_CARD_TOKEN_NEVER_LEAK');
+
+-- The image needs POSTGRES_PASSWORD to initialise; afterwards the superuser has no password at all, so
+-- it can only be used from inside the pod (kubectl exec, local trust), never over the network.
+ALTER ROLE postgres PASSWORD NULL;

@@ -17,13 +17,16 @@ kubectl get deploy/mcp-server -n mcp >/dev/null 2>&1 \
 kubectl create namespace "${GW_NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 scripts/ui-password.sh
 kubectl apply -f k8s/gateway/
+# Earlier lab revisions proxied the admin server through a Gateway API route; remove those objects
+kubectl delete agentgatewaypolicy/agentgateway-ui httproute/agentgateway-ui \
+  agentgatewaybackend/agentgateway-admin -n "${GW_NS}" --ignore-not-found >/dev/null
 kubectl apply -f k8s/mcp-server/backend.yaml -f k8s/mcp-server/route.yaml \
   -f k8s/mcp-server/policy-backend.yaml
 
 kubectl wait --for=condition=Programmed gateway/agentgateway-proxy -n "${GW_NS}" --timeout=3m
 kubectl rollout status deploy/agentgateway-proxy -n "${GW_NS}" --timeout=3m
 
-for p in "${GW_NS}/jwt-vault" "${GW_NS}/accesslog-agent" "${GW_NS}/agentgateway-ui" "mcp/orders-mcp"; do
+for p in "${GW_NS}/jwt-vault" "${GW_NS}/accesslog-agent" "mcp/orders-mcp"; do
   # Policy conditions live per ancestor (status.ancestors[].conditions), not in status.conditions
   for c in Accepted Attached; do
     kubectl wait --for=jsonpath="{.status.ancestors[0].conditions[?(@.type==\"${c}\")].status}"=True \
