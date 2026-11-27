@@ -1,4 +1,4 @@
-"""End-to-end scenarios S1-S27 on the running lab; `task demo:<group>` runs one group verbosely."""
+"""End-to-end scenarios S1-S33 on the running lab; `task demo:<group>` runs one group verbosely."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import httpx
 import pytest
 from conftest import MODERN, agent_cli, kubectl, payload, psql, rpc, vault
 
+from agent_client import llm
 from agent_client.client import list_tools
 from agent_client.mint import decode_claims, forge, mint, vault_addr
 
@@ -467,3 +468,112 @@ def test_ui_gateway_serves_no_admin_api():
     assert resp.status_code == 404
     resp = httpx.post(f"{UI_URL}/quitquitquit", auth=auth, timeout=10)
     assert resp.status_code == 404
+
+
+# --- LLM route (Anthropic through agentgateway) -------------------------------------------------
+
+LLM_URL = os.environ.get("ANTHROPIC_BASE_URL", llm.DEFAULT_BASE_URL)
+MESSAGE = {
+    "model": "claude-haiku-5-5",
+    "max_tokens": 64,
+    "messages": [{"role": "user", "content": "Reply with the single word: pong"}],
+}
+
+
+def has_anthropic_key() -> bool:
+    out = kubectl(
+        "get", "secret", "anthropic-api-key", "-n", "agentgateway-system", check=False
+    )  # fmt: skip
+    return out.returncode == 0
+
+
+needs_key = pytest.mark.skipif(
+    not has_anthropic_key(), reason="no Secret anthropic-api-key (ANTHROPIC_API_KEY unset)"
+)
+
+
+def llm_post(token: str | None, body: dict | None = None) -> httpx.Response:
+    headers = {"anthropic-version": "2023-06-01"}
+    if token:
+        headers["authorization"] = f"Bearer {token}"
+    return httpx.post(f"{LLM_URL}/v1/messages", json=body or MESSAGE, headers=headers, timeout=60)
+
+
+def test_llm_no_token_401():
+    """S28: the LLM route needs a Vault JWT like the MCP route."""
+    assert llm_post(None).status_code == 401
+
+
+def test_llm_wrong_role_403(reporting_token, orders_token):
+    """S29: valid JWTs whose role is not llm (reader, operator) are refused by the gateway."""
+    for token in (reporting_token, orders_token):
+        resp = llm_post(token)
+        assert (resp.status_code, resp.text) == (403, "authorization failed")
+    rc, out = agent_cli_llm("orders-agent")
+    assert (rc, out["status"]) == (2, 403)
+
+
+def test_llm_agent_has_no_mcp_tools(llm_token):
+    """S30: role llm may use only the LLM route; the MCP backend lists no tools for it."""
+    assert tool_names(llm_token) == set()
+
+
+def agent_cli_llm(agent: str, *prompt: str) -> tuple[int, dict]:
+    """Run agent-llm inside the agent's pod (it holds only its projected SA token)."""
+    out = kubectl(
+        "exec", "-n", "agents", f"deploy/{agent}", "--", "agent-llm", "--agent", agent,
+        *(prompt or ("Reply with the single word: pong",)), check=False, timeout=90,
+    )  # fmt: skip
+    return out.returncode, json.loads(out.stdout.strip().splitlines()[-1])
+
+
+@needs_key
+def test_llm_agent_pod_gets_haiku_reply(llm_token):
+    """S31: llm-agent gets a Haiku reply; the gateway pins the model whatever the caller asks."""
+    rc, out = agent_cli_llm("llm-agent")
+    assert (rc, out["model"], out["stop_reason"]) == (0, "claude-haiku-5-5", "end_turn")
+    assert out["text"].strip()
+    resp = llm_post(llm_token, MESSAGE | {"model": "claude-opus-5-5"})
+    assert resp.status_code == 200
+    assert resp.json()["model"] == "claude-haiku-5-5"
+
+
+def test_llm_key_never_reaches_agents():
+    """S32: no agent pod has the Anthropic key, and no agent ServiceAccount may read its Secret."""
+    check = "import os; print('ANTHROPIC_API_KEY' in os.environ)"
+    for agent in ("llm-agent", "orders-agent", "reporting-agent"):
+        out = kubectl("exec", "-n", "agents", f"deploy/{agent}", "--", "python", "-c", check)
+        assert out.stdout.strip() == "False"
+        can = kubectl(
+            "auth", "can-i", "get", "secret/anthropic-api-key", "-n", "agentgateway-system",
+            f"--as=system:serviceaccount:agents:{agent}", check=False,
+        )  # fmt: skip
+        assert can.stdout.strip() == "no"
+
+
+def _llm_calls() -> list[dict]:
+    logs = kubectl("logs", "-n", "agentgateway-system", "deploy/agentgateway-proxy", "--tail=500")
+    entries = [json.loads(ln) for ln in logs.stdout.splitlines() if ln.startswith("{")]
+    return [
+        e
+        for e in entries
+        if e.get("route") == "agentgateway-system/anthropic" and e.get("agent") == "llm-agent"
+    ]
+
+
+def test_llm_access_log_has_agent_and_model(llm_token):
+    """S33: the access log names the agent and role of an LLM call (with a key: model, tokens)."""
+    before = len(_llm_calls())
+    llm_post(llm_token)
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        calls = _llm_calls()
+        if len(calls) > before:
+            last = calls[-1]
+            assert last["agent_role"] == "llm"
+            if has_anthropic_key():
+                assert last["gen_ai.response.model"] == "claude-haiku-5-5"
+                assert last["gen_ai.usage.output_tokens"] > 0
+            return
+        time.sleep(2)
+    pytest.fail("no new access-log entry for the llm-agent call")

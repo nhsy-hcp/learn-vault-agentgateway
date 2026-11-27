@@ -11,13 +11,15 @@ spec:
       name: orders-mcp
   backend:
     mcp:
-      # Tools an agent may not call are hidden from tools/list and refused on tools/call.
+      # Tools an agent may not call are hidden from tools/list and refused on tools/call. The llm role
+      # (llm-agent) gets no MCP tools.
       authorization:
         action: Allow
         policy:
           matchExpressions:
             - >-
-              mcp.tool.name in ["list_orders", "get_order", "whoami"] ||
+              (mcp.tool.name in ["list_orders", "get_order", "whoami"] &&
+              jwt.role in ["operator", "reader"]) ||
               (mcp.tool.name == "cancel_order" && jwt.role == "operator")
       # No agent, whatever its role, may export orders in bulk.
       guardrails:

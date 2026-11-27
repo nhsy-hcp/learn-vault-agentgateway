@@ -37,6 +37,8 @@ spec:
             - {name: SA_TOKEN_FILE, value: /var/run/secrets/vault/token}
             - {name: LAB_VAULT_ADDR, value: "http://vault.vault.svc.cluster.local:8200"}
             - {name: MCP_GATEWAY_URL, value: "http://agentgateway-proxy.agentgateway-system.svc.cluster.local:8080/mcp"}
+            # LLM route (agent-llm); the gateway adds the Anthropic API key, the pod sends only its JWT
+            - {name: ANTHROPIC_BASE_URL, value: "http://agentgateway-proxy.agentgateway-system.svc.cluster.local:8080/anthropic"}
           resources:
             requests: {cpu: 10m, memory: 64Mi}
             limits: {memory: 256Mi}

@@ -7,7 +7,8 @@ Rules and orientation for AI agents working in this repository.
 A local lab (learn-vault-agentgateway-mcp) showing agentgateway v1.7.0 (Kubernetes controller mode) enforcing JWT
 auth, per-tool RBAC and a guardrail on MCP 2026-07-28 in front of an orders MCP server. Agent JWTs are minted by Vault
 identity OIDC in exchange for each pod's Kubernetes ServiceAccount token; the server's PostgreSQL user is a Vault
-dynamic credential fetched the same way. The walkthrough is `docs/walkthrough.md`.
+dynamic credential fetched the same way. A third agent calls Claude Haiku through the same gateway
+(`/anthropic`, `role: llm` only); the gateway adds the Anthropic API key. The walkthrough is `docs/walkthrough.md`.
 
 ## Rules
 
@@ -21,9 +22,11 @@ dynamic credential fetched the same way. The walkthrough is `docs/walkthrough.md
 - Commit messages follow Conventional Commits (`type: description`, lowercase).
 - No static credentials: no AppRole, API keys, Vault Proxy or long-lived tokens. Pods authenticate only with their
   projected ServiceAccount token (aud `vault`): agents exchange it for a short-lived JWT, which the gateway passes
-  upstream; the MCP server exchanges it for a dynamic PostgreSQL user.
+  upstream; the MCP server exchanges it for a dynamic PostgreSQL user. The one exception is the upstream provider
+  key `ANTHROPIC_API_KEY`: it lives in `.env` and in the Secret `agentgateway-system/anthropic-api-key`
+  (`scripts/anthropic-secret.sh`, sent on stdin), which only the gateway reads. Agent pods must never hold it.
 - Diagrams: flows are sequence diagrams (`docs/diagrams/sequence.py`); the architecture overview has no arrows.
-- Python 3.12 with uv: `app/` (MCP server) and `client/` (agent CLI, e2e tests) are separate projects. Both use the
+- Python 3.12 with uv: `app/` (MCP server) and `client/` (agent CLIs, e2e tests) are separate projects. Both use the
   `mcp` SDK 2.x and must keep MCP 2026-07-28 as the default protocol.
 - Vault configuration runs as `kubectl exec vault-0 -n vault -- vault ...` through `vault_cmd` / `vault_cmd_in` in
   `scripts/lib.sh` (or `scripts/vault.sh`), with the root token read from `vault-init.json` and sent on stdin, never
@@ -36,9 +39,9 @@ dynamic credential fetched the same way. The walkthrough is `docs/walkthrough.md
 | `Taskfile.yml` | All tasks; version pins at the top |
 | `scripts/` | Bash helpers invoked from the Taskfile |
 | `vault/` | Vault Helm values, policies, `agents.txt` (agent to gateway role), PostgreSQL manifest and bootstrap SQL |
-| `k8s/` | Gateway, policies, MCP backend and route, NetworkPolicy, agent ServiceAccounts |
+| `k8s/` | Gateway, policies, MCP backend and route, NetworkPolicy, agent ServiceAccounts; `k8s/llm/` holds the Anthropic backend, route and policies |
 | `templates/` | MCP server and agent Deployments rendered with `envsubst` |
-| `app/`, `client/` | MCP server; agent CLI with unit and e2e tests |
+| `app/`, `client/` | MCP server; agent CLIs (`agent-client` for MCP, `agent-llm` for Claude) with unit and e2e tests |
 | `docs/` | Walkthrough, troubleshooting, diagram sources (`docs/diagrams`) and rendered images |
 | `.github/workflows/ci.yml` | Lint and unit tests; e2e on k3d for every ref except `main` (skipped under act). Doc-only pushes do not trigger CI. Tools come from `scripts/ci-install-tools.sh` |
 
@@ -52,7 +55,8 @@ dynamic credential fetched the same way. The walkthrough is `docs/walkthrough.md
 | `task down` | Stops the cluster, keeping its data; afterwards run `task cluster:up` and `task unseal:vault` |
 | `task lint` | Runs every pre-commit hook plus a full-history gitleaks scan |
 | `task test` | Runs the server and client unit tests (no cluster) |
-| `task test:e2e` | Runs the 27 e2e scenarios on the running lab |
+| `task test:e2e` | Runs the 33 e2e scenarios on the running lab (the live Haiku call is skipped without a key) |
+| `task config:anthropic` / `task llm` | Copy `ANTHROPIC_API_KEY` into the gateway's Secret; ask Haiku from the `llm-agent` pod |
 | `task ui` / `task ui:password` | Open the admin UI (localhost:15000) and copy its password; set or generate the login in `.env` |
 | `task test:all` | Unit tests, `verify` and `test:e2e` |
 | `task demo:*` | Runs one scenario group verbosely (see `docs/walkthrough.md`, Scenarios) |

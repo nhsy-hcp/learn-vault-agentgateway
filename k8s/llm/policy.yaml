@@ -1,0 +1,41 @@
+# Only agents whose Vault JWT carries role=llm may use the LLM route (the JWT itself is already
+# required on the whole listener by jwt-vault).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: anthropic-rbac
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: anthropic
+  traffic:
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - jwt.role == "llm"
+---
+# Upstream auth and traffic type for the Anthropic backend. jwtAuthentication has already removed the
+# agent's Authorization header; the gateway adds x-api-key from the Secret written by
+# `task config:anthropic` (from ANTHROPIC_API_KEY in .env). Agent pods never hold the key.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: anthropic-backend
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: agentgateway.dev
+      kind: AgentgatewayBackend
+      name: anthropic
+  backend:
+    auth:
+      secretRef:
+        name: anthropic-api-key
+    ai:
+      routes:
+        /v1/messages: Messages
+        /v1/messages/count_tokens: AnthropicTokenCount
+        "*": Passthrough

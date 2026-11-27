@@ -70,6 +70,11 @@ def orders_token() -> str:
     return mint("orders-agent")
 
 
+@pytest.fixture
+def llm_token() -> str:
+    return mint("llm-agent")
+
+
 def psql(sql: str) -> str:
     """Run SQL as the postgres superuser inside the PostgreSQL pod (inspection only)."""
     out = kubectl(

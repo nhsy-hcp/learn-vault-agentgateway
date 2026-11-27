@@ -25,10 +25,15 @@ with diagram("architecture", direction="TB", nodesep="0.5", ranksep="0.6", dpi="
     with group("k3d cluster", GREY, "white"):
         with client_ns("agents"):
             agents = icon(
-                Pod, "agent pods", "orders (operator)\nreporting (reader)", width=W
+                Pod,
+                "agent pods",
+                "orders (operator)\nreporting (reader)\nllm (llm)",
+                width=W,
             )
         with gateway_ns():
-            gateway = icon(Pod, "agentgateway", "JWT, tool RBAC\nguardrail", width=W)
+            gateway = icon(
+                Pod, "agentgateway", "JWT, tool RBAC\nguardrail, LLM route", width=W
+            )
         with server_ns("mcp"):
             server = icon(
                 Pod, "orders MCP server", "list, get, cancel\nwhoami", width=W

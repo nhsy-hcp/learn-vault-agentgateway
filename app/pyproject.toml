@@ -36,6 +36,12 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+# With 200-char lines SIM108 would turn readable if/else blocks into long one-line ternaries
+ignore = ["SIM108"]
+
+[tool.ruff.lint.pycodestyle]
+# Lines up to 200 chars are allowed; ruff format still wraps at line-length (100)
+max-line-length = 200
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]

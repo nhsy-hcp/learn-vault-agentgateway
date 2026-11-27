@@ -1,0 +1,92 @@
+"""Ask Claude Haiku through agentgateway's LLM route, authenticated only by the agent's Vault JWT.
+
+The agent never holds an Anthropic API key: it sends its 5-minute Vault JWT as `Authorization:
+Bearer`, the gateway checks it (role=llm), removes it and adds the key from a gateway-only Secret.
+
+Examples:
+    agent-llm --agent llm-agent "Say hello in one sentence."
+    agent-llm --agent orders-agent "hi"     # refused by the gateway: 403
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from typing import Any
+
+import anthropic
+import httpx
+
+from agent_client.mint import mint
+
+DEFAULT_BASE_URL = "http://localhost:13000/anthropic"
+DEFAULT_MODEL = "claude-haiku-5-5"
+
+
+def base_url() -> str:
+    return os.environ.get("ANTHROPIC_BASE_URL", DEFAULT_BASE_URL)
+
+
+def make_client(token: str, url: str | None = None, **kwargs: Any) -> anthropic.Anthropic:
+    """An Anthropic client that authenticates with the Vault JWT only.
+
+    Passing `auth_token` explicitly stops the SDK reading ANTHROPIC_API_KEY or any other credential
+    from the environment, so a real key on the laptop is never sent to the gateway.
+    """
+    return anthropic.Anthropic(
+        base_url=url or base_url(), auth_token=token, max_retries=0, timeout=60, **kwargs
+    )
+
+
+def ask(client: anthropic.Anthropic, prompt: str, model: str = DEFAULT_MODEL) -> dict[str, Any]:
+    """Send one user message; return the reply text, model, stop reason and token usage."""
+    response = client.messages.create(
+        model=model,
+        max_tokens=1024,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    text = "".join(block.text for block in response.content if block.type == "text")
+    return {
+        "model": response.model,
+        "stop_reason": response.stop_reason,
+        "text": text,
+        "usage": {
+            "input_tokens": response.usage.input_tokens,
+            "output_tokens": response.usage.output_tokens,
+        },
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--agent", default=os.environ.get("AGENT", "llm-agent"))
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="pinned to Haiku by the gateway")
+    parser.add_argument("prompt", nargs="+")
+    args = parser.parse_args(argv)
+    out: dict[str, Any] = {"agent": args.agent}
+
+    try:
+        token = mint(args.agent)
+    except (FileNotFoundError, subprocess.CalledProcessError, httpx.HTTPError) as exc:
+        print(json.dumps(out | {"error": f"token exchange failed: {exc}"}))
+        return 3
+
+    try:
+        with make_client(token) as client:
+            out |= ask(client, " ".join(args.prompt), args.model)
+    except anthropic.APIStatusError as exc:
+        # 401: no or invalid JWT, 403: role is not llm (both from the gateway); others from upstream
+        print(json.dumps(out | {"status": exc.status_code, "error": exc.message}))
+        return 2
+    except anthropic.APIConnectionError as exc:
+        print(json.dumps(out | {"error": f"gateway unreachable: {exc}"}))
+        return 2
+    print(json.dumps(out))
+    return 1 if out["stop_reason"] == "refusal" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

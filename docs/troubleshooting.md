@@ -20,3 +20,8 @@
 | UI Settings says "UI policies require the UI to be exposed on a gateway" | You opened the UI on the admin address (e.g. a `kubectl port-forward` to 15000) instead of the UI gateway | Use http://localhost:15000/ui/ (`task ui`), which is the UI gateway with `ui.policies` |
 | UI login fails after `task ui:password` | The proxy reads the hash at start-up | `task ui:password` restarts it; otherwise `kubectl rollout restart deploy/agentgateway-proxy -n agentgateway-system` |
 | http://localhost:15000 refuses connections from another machine | Host ports are bound to 127.0.0.1 only | By design; use the laptop itself |
+| `agent-llm` returns status 401 `invalid x-api-key` | The Secret holds no key, or a wrong one | Set `ANTHROPIC_API_KEY=sk-ant-...` in `.env` (value only, no repeated `ANTHROPIC_API_KEY=`), then `task config:anthropic` |
+| `task config:anthropic` says the key does not start with `sk-ant-` | The variable name or quotes were pasted into the value | Fix the line in `.env` |
+| `agent-llm` returns status 403 `authorization failed` | The agent's role is not `llm` | Use `llm-agent` (`task llm`); roles are set in `vault/agents.txt` |
+| LLM calls hang or fail with a connection error | The proxy pod cannot reach api.anthropic.com | Check the laptop's internet access and proxy settings for the container runtime |
+| The admin UI's LLM → Models page is empty and has no Chat Playground | Controller mode shows only `AgentgatewayModel` resources there; the lab's route is an `AgentgatewayBackend` | Expected; see the route under Traffic → Routes and the calls in `task logs:gateway` |

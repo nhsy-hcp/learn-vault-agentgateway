@@ -1,8 +1,10 @@
 # Walkthrough: agentgateway, Vault JWTs and dynamic PostgreSQL credentials
 
-Two agent pods call an orders MCP server through agentgateway. Neither the agents nor the server hold a static
-secret: each pod proves who it is with its projected Kubernetes ServiceAccount token, and Vault turns that into
-something short-lived. Agents get a 5-minute JWT for the gateway; the server gets a 10-minute PostgreSQL user.
+Two agent pods call an orders MCP server through agentgateway, and a third calls Claude Haiku through the same
+gateway. Neither the agents nor the server hold a static secret: each pod proves who it is with its projected
+Kubernetes ServiceAccount token, and Vault turns that into something short-lived. Agents get a 5-minute JWT for the
+gateway; the server gets a 10-minute PostgreSQL user. The one static secret, the Anthropic API key, stays in the
+gateway (see [The LLM route](#the-llm-route)).
 
 ![Token flow](images/token-flow.png)
 
@@ -10,6 +12,7 @@ something short-lived. Agents get a 5-minute JWT for the gateway; the server get
 
 ```bash
 task init          # pre-commit hooks, Helm repo, .env, both uv projects
+# optional, for live LLM calls: set ANTHROPIC_API_KEY=sk-ant-... in .env
 task all           # every step below, then verify
 ```
 
@@ -23,8 +26,8 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 | Database | `install:postgres`, `config:db-secret` | Database `orders`, connection `orders` (root rotated), role `mcp-orders`, Kubernetes auth role `mcp-server` |
 | Gateway | `install:gateway-api`, `install:agentgateway` | Gateway API CRDs v1.6.3, agentgateway v1.7.0 controller |
 | Server | `deploy:mcp-server` | Images built and imported; `mcp/mcp-server` with its own ServiceAccount |
-| Policies | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough; admin UI gateway and its login (`ui:password`) |
-| Agents | `deploy:agents`, `verify` | `agents/orders-agent` and `agents/reporting-agent` pods |
+| Policies | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough; Anthropic backend, route and policies with the key Secret (`config:anthropic`); admin UI gateway and its login (`ui:password`) |
+| Agents | `deploy:agents`, `verify` | `agents/orders-agent`, `agents/reporting-agent` and `agents/llm-agent` pods |
 
 ## The identities
 
@@ -32,6 +35,7 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 | --- | --- | --- | --- |
 | `orders-agent` | `agents/orders-agent` | `auth/kubernetes/role/orders-agent` | JWT with `role: operator` |
 | `reporting-agent` | `agents/reporting-agent` | `auth/kubernetes/role/reporting-agent` | JWT with `role: reader` |
+| `llm-agent` | `agents/llm-agent` | `auth/kubernetes/role/llm-agent` | JWT with `role: llm` (LLM route only, no MCP tools) |
 | orders MCP server | `mcp/mcp-server` | `auth/kubernetes/role/mcp-server` | `database/creds/mcp-orders`: a `v-…` user in group `mcp_orders` |
 
 The role claim comes from the Vault entity's metadata (`vault/agents.txt`), not from anything on the
@@ -54,15 +58,46 @@ The JWT claims template:
 | `AgentgatewayPolicy jwt-vault` | `k8s/gateway/policy-jwt.yaml` | Strict JWT auth: issuer and audience pinned, JWKS from Vault in-cluster |
 | `AgentgatewayPolicy accesslog-agent` | `k8s/gateway/policy-accesslog.yaml` | Adds `agent`, `agent_role`, `mcp_method`, `mcp_tool`, `mcp_protocol` to the access log |
 | `AgentgatewayPolicy orders-mcp` | `k8s/mcp-server/policy-backend.yaml` | Tool RBAC, bulk-export guardrail, JWT passthrough to the server |
+| `AgentgatewayPolicy anthropic-rbac`, `anthropic-backend` | `k8s/llm/policy.yaml` | LLM route only for `role: llm`; Anthropic key from a Secret; `/v1/messages` handled as Messages traffic |
 | `AgentgatewayParameters agentgateway-proxy` | `k8s/gateway/parameters.yaml` | NodePorts, JSON logs, and the admin UI on its own gateway (`rawConfig`: `ui.gateways`, `ui.policies.basicAuth`) |
 | `NetworkPolicy` | `k8s/mcp-server/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | Only the proxy reaches the server; only the server and Vault reach PostgreSQL |
 
 The RBAC rule is one CEL expression, because the entries in `matchExpressions` are ANDed:
 
 ```cel
-mcp.tool.name in ["list_orders", "get_order", "whoami"] ||
+(mcp.tool.name in ["list_orders", "get_order", "whoami"] && jwt.role in ["operator", "reader"]) ||
 (mcp.tool.name == "cancel_order" && jwt.role == "operator")
 ```
+
+## The LLM route
+
+![LLM route](images/llm-flow.png)
+
+`llm-agent` calls Claude Haiku at `/anthropic` on the same gateway listener as `/mcp`, so the same `jwt-vault`
+policy checks its Vault JWT. On top of that, `anthropic-rbac` lets only `role: llm` through: orders-agent and
+reporting-agent get `403 authorization failed`. The gateway then drops the agent's `Authorization` header, adds
+the API key as `x-api-key` and sends the request to api.anthropic.com. The backend (`k8s/llm/backend.yaml`) pins
+the model to `claude-haiku-5-5`, whatever model the caller asks for.
+
+| Piece | Where |
+| --- | --- |
+| API key | `ANTHROPIC_API_KEY` in `.env`; `task config:anthropic` copies it (on stdin) into the Secret `agentgateway-system/anthropic-api-key`. Re-run it after changing the key |
+| Who can read the key | Only the gateway: agent pods have no API-server token, no RBAC on the Secret and no key in their environment |
+| Client | `agent-llm` (`client/src/agent_client/llm.py`): the Anthropic Python SDK with `base_url` set to the gateway and the Vault JWT as `auth_token` |
+
+```bash
+task llm                                   # llm-agent pod: a Haiku reply with model and token usage
+task llm -- 'Name three Vault auth methods.'
+LLM_AGENT=orders-agent task llm            # 403: role operator may not use the LLM route
+```
+
+Without a key the route still deploys: the gateway checks work, and live calls fail upstream with
+`401 invalid x-api-key`. The access log records `agent`, `agent_role`, `gen_ai.request.model`,
+`gen_ai.response.model` and `gen_ai.usage.*` for each LLM call.
+
+The admin UI's **LLM → Models** page stays empty, and the Chat Playground is not offered. In controller mode
+the UI only shows `AgentgatewayModel` resources there, and this lab uses an `AgentgatewayBackend` behind an
+HTTPRoute. The route is listed under **Traffic → Routes** (`agentgateway-system/anthropic`).
 
 ## The database
 
@@ -100,7 +135,7 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
   needed. The UI gateway serves only the UI and its API; `/config_dump`, `/logging` and `/quitquitquit` stay on
   the admin address, 127.0.0.1:15000 inside the pod.
 - Gateway: `task logs:gateway` prints one JSON line per request with `agent`, `agent_role`, `mcp_method`,
-  `mcp_tool` and `mcp_protocol`.
+  `mcp_tool` and `mcp_protocol`, and for LLM calls the `gen_ai.*` model and token fields.
 - Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
 - Vault: `task logs:vault` shows every Kubernetes login, token mint and database lease.
 - Database: `task db:users`.
@@ -131,8 +166,9 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 22-24 | `task demo:db` | The server's user is a Vault `v-…` user with an expiry, can only read orders and update status, and Vault has rotated the bootstrap admin password |
 | 25 | `task demo:db-revoke` | Revoking the server's leases drops its user; the next tool call gets a new one |
 | 26, 27 | `task demo:ui` | The admin UI needs the htpasswd login; the UI gateway serves no admin API (`/config_dump`, `POST /logging`: 404) |
+| 28-33 | `task demo:llm` | The LLM route: `401` without a JWT, `403` for reader and operator, no MCP tools for `role: llm`, a Haiku reply with the model pinned (skipped without a key), no key in any agent pod, and the access log names agent, model and tokens |
 
-`task test:e2e` runs all 27 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
+`task test:e2e` runs all 33 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
 unit tests and `verify`.
 
 ## After a laptop restart

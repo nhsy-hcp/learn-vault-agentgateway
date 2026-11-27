@@ -14,6 +14,8 @@ vars:
   # Dynamic PostgreSQL users for the MCP server (database/roles/mcp-orders)
   db_default_ttl: 10m
   db_max_ttl: 30m
+  # LLM route (k8s/llm): model pinned on the Anthropic backend, used by agent-llm
+  anthropic_model: claude-haiku-5-5
   app_image: localhost/mcp-server:local
   agent_image: localhost/mcp-agent:local
   # CONTAINER_CLI=docker|podman overrides; otherwise the first runtime that answers `info`
@@ -295,8 +297,23 @@ tasks:
     cmds:
       - kubectl exec -n agents deploy/{{.AGENT | default "reporting-agent"}} -- agent-client {{.CLI_ARGS | default "list"}}
 
+  config:anthropic:
+    desc: Copy ANTHROPIC_API_KEY from .env into the gateway-only Secret anthropic-api-key (re-run after changing it)
+    preconditions: *k3d_context
+    cmds:
+      - scripts/anthropic-secret.sh
+
+  llm:
+    desc: "Ask Haiku through the gateway from the llm-agent pod (e.g. task llm -- 'Say hello'); LLM_AGENT=orders-agent gets 403"
+    preconditions: *k3d_context
+    cmds:
+      - >-
+        kubectl exec -n agents deploy/{{.LLM_AGENT | default "llm-agent"}} --
+        agent-llm --agent {{.LLM_AGENT | default "llm-agent"}} --model {{.anthropic_model}}
+        {{.CLI_ARGS | default "'Say hello from agentgateway in one sentence.'"}}
+
   deploy:gateway:
-    desc: Apply the Gateway, JWT/access-log policies, MCP backend, route and tool RBAC policy
+    desc: Apply the Gateway, JWT/access-log policies, MCP backend, route and tool RBAC policy, and the Anthropic LLM route
     preconditions: *k3d_context
     cmds:
       - scripts/deploy-gateway.sh
@@ -420,6 +437,12 @@ tasks:
       - task: demo:run
         vars: {K: "ui_"}
 
+  demo:llm:
+    desc: Scenarios 28-33 - the LLM route needs a JWT with role llm; llm-agent gets a Haiku reply (skipped without a key)
+    cmds:
+      - task: demo:run
+        vars: {K: "llm"}
+
   demo:run:
     internal: true
     cmds:
@@ -449,7 +472,7 @@ tasks:
     cmds:
       - |
         unset VIRTUAL_ENV  # use docs/diagrams/.venv, not an outer activated venv
-        for f in architecture token_flow policy_chain dynamic_db; do
+        for f in architecture token_flow policy_chain dynamic_db llm_flow; do
           echo "Rendering ${f}..."
           uv run --frozen python "${f}.py"
         done

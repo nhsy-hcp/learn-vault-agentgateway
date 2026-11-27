@@ -26,7 +26,11 @@ PHASES = [
     (
         "2. mcp.authorization (Backend policy orders-mcp)",
         [
-            ("note", "gw", "list, get, whoami: everyone\ncancel_order: role operator"),
+            (
+                "note",
+                "gw",
+                "list, get, whoami: operator, reader\ncancel_order: role operator",
+            ),
             ("reply", "gw", "agent", "tools/list: denied tools hidden"),
             ("reply", "gw", "agent", "tools/call denied: HTTP 400, -32602"),
         ],

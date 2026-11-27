@@ -1,3 +1,5 @@
-# agent-name gateway-role (operator: all tools, reader: list_orders, get_order, whoami)
+# agent-name gateway-role (operator: all tools, reader: list_orders, get_order, whoami,
+# llm: no MCP tools, only the Anthropic route /anthropic)
 orders-agent operator
 reporting-agent reader
+llm-agent llm
