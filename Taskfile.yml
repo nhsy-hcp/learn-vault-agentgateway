@@ -1,0 +1,453 @@
+version: '3'
+
+# agentgateway (Kubernetes controller mode) in front of an MCP server, enforcing JWT auth and per-tool
+# RBAC with JWTs minted by Vault identity OIDC, on k3d. Walkthrough: docs/walkthrough.md
+
+vars:
+  cluster_name: agw-mcp-auth
+  k3s_image: rancher/k3s:v1.36.6-k3s1
+  vault_chart_version: "0.34.1"
+  vault_image: hashicorp/vault
+  vault_version_tag: "2.2.1"
+  gateway_api_version: v1.6.3
+  agentgateway_version: v1.7.0
+  postgres_image: postgres:16-alpine
+  # Dynamic PostgreSQL users for the MCP server (database/roles/mcp-orders)
+  db_default_ttl: 10m
+  db_max_ttl: 30m
+  app_image: localhost/mcp-server:local
+  agent_image: localhost/mcp-agent:local
+  # CONTAINER_CLI=docker|podman overrides; otherwise the first runtime that answers `info`
+  container_cli:
+    sh: |
+      if [ -n "${CONTAINER_CLI:-}" ]; then echo "${CONTAINER_CLI}"
+      elif podman info >/dev/null 2>&1; then echo podman
+      else echo docker; fi
+
+dotenv:
+  - .env
+
+tasks:
+  # ==========================================================================
+  # Standard interface
+  # ==========================================================================
+  default:
+    silent: true
+    cmds:
+      - task --list
+
+  init:
+    desc: One-time setup - install pre-commit hooks, add Helm repo, sync both uv projects
+    cmds:
+      - task: deps
+      - |
+        if command -v pre-commit >/dev/null 2>&1; then
+          pre-commit install
+        else
+          echo "Note: pre-commit not installed, skipping hook install (needed only for task lint)"
+        fi
+      - helm repo add hashicorp https://helm.releases.hashicorp.com 2>/dev/null || true
+      - helm repo update hashicorp
+      - test -f .env || cp .env.template .env
+      - uv sync --project app
+      - uv sync --project client
+
+  deps:
+    desc: Check required CLI tools are installed
+    aliases: [prerequisites]
+    silent: true
+    cmds:
+      - scripts/check-deps.sh
+
+  lint:
+    desc: Run all pre-commit hooks (yamllint, shellcheck, hadolint, ruff) and a full gitleaks scan
+    cmds:
+      - scripts/check-deps.sh --lint
+      - pre-commit run --all-files
+      # The pre-commit gitleaks hook only sees staged changes; also scan the full git history.
+      # (Not `gitleaks dir .`: it would flag git-ignored local secrets such as vault-init.json.)
+      - gitleaks git --redact --no-banner
+
+  test:
+    desc: Run the mcp-server and client unit tests (pytest, no cluster needed)
+    cmds:
+      - uv run --frozen --project app pytest -q app/tests
+      - uv run --frozen --project client pytest -q client/tests/unit
+
+  test:e2e:
+    desc: Run the end-to-end scenarios against the running lab (client/tests/e2e)
+    cmds:
+      - uv run --frozen --project client pytest -q client/tests/e2e {{.CLI_ARGS}}
+
+  test:all:
+    desc: Unit tests, verify and every e2e scenario on the running lab - the one-command acceptance check
+    cmds:
+      - task: test
+      - task: verify
+      - task: test:e2e
+
+  test:ci:
+    desc: CI pipeline - lint and unit tests; with E2E=true also builds the lab and runs test:all
+    cmds:
+      - task: lint
+      - task: test
+      - |
+        if [ "${E2E:-false}" = "true" ]; then
+          task all && task test:all
+        else
+          echo "E2E not requested (set E2E=true to build the lab and run test:all)"
+        fi
+
+  build:
+    desc: Build the mcp-server and mcp-agent images and import them into the k3d cluster
+    cmds:
+      - task: build:image
+        vars: {IMAGE: "{{.app_image}}", CONTEXT: app}
+      - task: build:image
+        vars: {IMAGE: "{{.agent_image}}", CONTEXT: client}
+
+  build:image:
+    internal: true
+    cmds:
+      - mkdir -p .tmp
+      - "{{.container_cli}} build -t {{.IMAGE}} {{.CONTEXT}}"
+      - "{{.container_cli}} save -o .tmp/{{.CONTEXT}}-image.tar {{.IMAGE}}"
+      - k3d image import .tmp/{{.CONTEXT}}-image.tar -c {{.cluster_name}}
+      - rm -f .tmp/{{.CONTEXT}}-image.tar
+
+  clean:
+    desc: Delete the k3d cluster, Vault init data, .env (UI password) and temporary files
+    prompt: This deletes the cluster, vault-init.json and .env. Continue?
+    cmds:
+      - k3d cluster delete {{.cluster_name}} || true
+      - rm -f vault-init.json .env .env.bak
+      - rm -rf .tmp/* app/.pytest_cache app/.ruff_cache client/.pytest_cache client/.ruff_cache
+
+  up:
+    desc: Build the whole lab from scratch (alias of all)
+    cmds:
+      - task: all
+
+  down:
+    desc: Stop the k3d cluster, keeping its data (alias of cluster:stop)
+    cmds:
+      - task: cluster:stop
+
+  # ==========================================================================
+  # Workflow
+  # ==========================================================================
+  all:
+    desc: prerequisites -> cluster -> Vault -> OIDC -> PostgreSQL -> agentgateway -> MCP server -> gateway -> agents -> verify
+    cmds:
+      - task: deps
+      - task: cluster:up
+      - task: install
+      - task: config:oidc
+      - task: install:postgres
+      - task: config:db-secret
+      - task: install:gateway-api
+      - task: install:agentgateway
+      - task: deploy:mcp-server
+      - task: deploy:gateway
+      - task: deploy:agents
+      - task: verify
+
+  install:
+    desc: Install, initialise, unseal and configure Vault
+    cmds:
+      - task: install:vault
+      - task: init:vault
+      - task: unseal:vault
+      - task: config:vault
+
+  # ==========================================================================
+  # Cluster
+  # ==========================================================================
+  cluster:up:
+    desc: Create or start the k3d cluster
+    aliases: [start, k3d]
+    cmds:
+      - scripts/cluster-up.sh {{.cluster_name}} {{.k3s_image}}
+      - scripts/cluster-ready.sh {{.cluster_name}}
+
+  cluster:stop:
+    desc: Stop the k3d cluster (data kept; run unseal:vault after cluster:up)
+    cmds:
+      - k3d cluster stop {{.cluster_name}}
+
+  cluster:down:
+    desc: Delete the k3d cluster
+    cmds:
+      - k3d cluster delete {{.cluster_name}} || true
+
+  # ==========================================================================
+  # Vault
+  # ==========================================================================
+  install:vault:
+    desc: Helm install Vault CE (single-node Raft, NodePort 30820)
+    preconditions: &k3d_context
+      - sh: kubectl config current-context | grep -q '^k3d-{{.cluster_name}}$'
+        msg: kubectl context is not k3d-{{.cluster_name}} - run task cluster:up
+    cmds:
+      - kubectl create namespace vault --dry-run=client -o yaml | kubectl apply -f -
+      - >-
+        helm upgrade --install vault hashicorp/vault
+        --version {{.vault_chart_version}} -n vault
+        --values vault/vault-values.yaml
+        --set server.image.repository={{.vault_image}}
+        --set server.image.tag={{.vault_version_tag}}
+      - |
+        for i in $(seq 1 30); do
+          kubectl get pod vault-0 -n vault >/dev/null 2>&1 && break
+          sleep 2
+        done
+      - kubectl wait --for=jsonpath='{.status.phase}'=Running pod/vault-0 -n vault --timeout=5m
+
+  init:vault:
+    desc: Initialise Vault once; writes vault-init.json
+    preconditions: *k3d_context
+    cmds:
+      - scripts/init-vault.sh
+
+  unseal:vault:
+    desc: Unseal Vault with 3 keys from vault-init.json
+    preconditions: &vault_ready
+      - sh: kubectl config current-context | grep -q '^k3d-{{.cluster_name}}$'
+        msg: kubectl context is not k3d-{{.cluster_name}} - run task cluster:up
+      - sh: test -f vault-init.json
+        msg: vault-init.json missing - run task install
+    cmds:
+      - scripts/unseal-vault.sh
+
+  config:vault:
+    desc: Enable the stdout audit device
+    preconditions: *vault_ready
+    cmds:
+      - scripts/config-vault.sh
+
+  config:oidc:
+    desc: Kubernetes auth roles per agent ServiceAccount, entities with role metadata, identity OIDC key and roles
+    preconditions: *vault_ready
+    cmds:
+      - scripts/config-oidc.sh
+
+  # ==========================================================================
+  # PostgreSQL and database secrets engine
+  # ==========================================================================
+  install:postgres:
+    desc: Deploy PostgreSQL 16 (database orders, group role mcp_orders, NetworkPolicy) in namespace postgres
+    preconditions: *k3d_context
+    cmds:
+      - scripts/install-postgres.sh
+
+  config:db-secret:
+    desc: Database secrets engine (connection orders, role mcp-orders, rotate-root) and the MCP server's Kubernetes auth role
+    preconditions: *vault_ready
+    cmds:
+      - scripts/config-db-secret.sh {{.db_default_ttl}} {{.db_max_ttl}}
+
+  db:users:
+    desc: List the dynamic PostgreSQL users Vault has created (v-...) and the orders
+    preconditions: *k3d_context
+    cmds:
+      - kubectl exec deploy/postgres -n postgres -- psql -U postgres -d orders -c "SELECT rolname, rolvaliduntil FROM pg_roles WHERE rolname LIKE 'v-%'"
+      - kubectl exec deploy/postgres -n postgres -- psql -U postgres -d orders -c "SELECT * FROM orders.items ORDER BY id"
+
+  token:
+    desc: "Exchange an agent's SA token for a Vault JWT and print its claims (AGENT=reporting-agent|orders-agent, ROLE=mcp-gateway)"
+    cmds:
+      - >-
+        uv run --frozen --project client python -m agent_client.mint
+        --agent {{.AGENT | default "reporting-agent"}} --role {{.ROLE | default "mcp-gateway"}} --claims
+
+  # ==========================================================================
+  # agentgateway
+  # ==========================================================================
+  install:gateway-api:
+    desc: Install the Gateway API standard CRDs
+    preconditions: *k3d_context
+    cmds:
+      - >-
+        kubectl apply --server-side -f
+        https://github.com/kubernetes-sigs/gateway-api/releases/download/{{.gateway_api_version}}/standard-install.yaml
+
+  install:agentgateway:
+    desc: Helm install the agentgateway CRDs and controller into agentgateway-system
+    preconditions: *k3d_context
+    cmds:
+      - scripts/install-agentgateway.sh {{.agentgateway_version}}
+
+  deploy:mcp-server:
+    desc: Build/import the image and deploy the MCP server (ns mcp), which verifies Vault JWTs
+    preconditions: *k3d_context
+    cmds:
+      - task: build
+      - scripts/deploy-mcp-server.sh {{.app_image}}
+
+  deploy:agents:
+    desc: Deploy the agent ServiceAccounts and pods (ns agents); each holds only a projected SA token
+    preconditions: *k3d_context
+    cmds:
+      - scripts/deploy-agents.sh {{.agent_image}}
+
+  agent:
+    desc: "Run the agent CLI inside an agent pod (AGENT=orders-agent, then e.g. -- list | -- call get_order order_id=1)"
+    preconditions: *k3d_context
+    cmds:
+      - kubectl exec -n agents deploy/{{.AGENT | default "reporting-agent"}} -- agent-client {{.CLI_ARGS | default "list"}}
+
+  deploy:gateway:
+    desc: Apply the Gateway, JWT/access-log policies, MCP backend, route and tool RBAC policy
+    preconditions: *k3d_context
+    cmds:
+      - scripts/deploy-gateway.sh
+
+  ui:password:
+    desc: Set the admin UI login (AGW_UI_USER/AGW_UI_PASSWORD in .env; generated if empty) as an htpasswd Secret
+    preconditions: *k3d_context
+    cmds:
+      - scripts/ui-password.sh
+
+  ui:
+    desc: Show the agentgateway admin UI URL and login (read-only UI, via k3d NodePort, no port-forward)
+    silent: true
+    cmds:
+      - |
+        echo "URL:      http://localhost:15000/ui/"
+        echo "User:     ${AGW_UI_USER:-admin}"
+        echo "Password: AGW_UI_PASSWORD in .env (task ui:password to set or generate it)"
+
+  gateway:reload:
+    desc: Restart the agentgateway controller so it re-fetches Vault's JWKS (after Vault re-init)
+    preconditions: *k3d_context
+    cmds:
+      - kubectl rollout restart deploy/agentgateway -n agentgateway-system
+      - kubectl rollout status deploy/agentgateway -n agentgateway-system --timeout=3m
+
+  verify:
+    desc: Policies attached, no-token request gets 401, reporting-agent pod lists its tools
+    preconditions: *k3d_context
+    cmds:
+      - scripts/verify.sh
+
+  # ==========================================================================
+  # Demo scenarios (docs/walkthrough.md, Scenarios) - each runs its e2e tests verbosely
+  # ==========================================================================
+  demo:auth:
+    desc: Scenarios 1, 3, 4 - no token, wrong audience and a forged role claim get 401
+    cmds:
+      - task: demo:run
+        vars: {K: "test_auth or test_audience or forged"}
+
+  demo:exchange:
+    desc: Scenarios 2, 6, 7 - SA token to Vault JWT claims; another agent's SA or the API audience is refused
+    cmds:
+      - task: demo:run
+        vars: {K: "exchange"}
+
+  demo:expiry:
+    desc: Scenario 5 - a 5 s token is refused once exp plus the 60 s clock skew has passed (about 1 min)
+    cmds:
+      - task: demo:run
+        vars: {K: "expiry"}
+
+  demo:revoke:
+    desc: Scenario 8 - a deleted pod's SA token can no longer log in to Vault
+    cmds:
+      - task: demo:run
+        vars: {K: "revocation"}
+
+  demo:rbac:
+    desc: Scenarios 9-13, 17, 18 - readers list and get orders, operators also cancel; laptop and agent pods
+    cmds:
+      - task: demo:run
+        vars: {K: "rbac or test_pod_"}
+
+  demo:guardrail:
+    desc: Scenario 14 - bulk export (list_orders limit > 50) is rejected by the guardrail, for every role
+    cmds:
+      - task: demo:run
+        vars: {K: "guardrail"}
+
+  demo:protocol:
+    desc: Scenarios 15, 16 - the SDK negotiates MCP 2026-07-28; a legacy handshake client gets the same policies
+    cmds:
+      - task: demo:run
+        vars: {K: "negotiation"}
+
+  demo:bypass:
+    desc: Scenarios 19, 20 - the MCP server needs a JWT and is unreachable from the agents namespace
+    cmds:
+      - task: demo:run
+        vars: {K: "bypass"}
+
+  demo:db:
+    desc: Scenarios 22-24 - the server uses a Vault dynamic PostgreSQL user with least privilege; root rotated
+    cmds:
+      - task: demo:run
+        vars: {K: "db_ and not revoke"}
+
+  demo:db-revoke:
+    desc: Scenario 25 - revoke the MCP server's database leases; the next tool call recovers with a new user
+    cmds:
+      - task: demo:run
+        vars: {K: "db_revoke"}
+
+  demo:audit:
+    desc: Scenario 21 - the gateway access log names agent, role, tool and protocol
+    cmds:
+      - task: demo:run
+        vars: {K: "access_log"}
+
+  demo:ui:
+    desc: Scenarios 26, 27 - the admin UI on localhost:15000 needs the htpasswd login and is read-only
+    cmds:
+      - task: demo:run
+        vars: {K: "ui_"}
+
+  demo:run:
+    internal: true
+    cmds:
+      - uv run --frozen --project client pytest -v -s client/tests/e2e -k "{{.K}}"
+
+  # ==========================================================================
+  # Observability
+  # ==========================================================================
+  logs:
+    desc: "Follow the MCP server's JSON log (authorised agent and role per request)"
+    cmds:
+      - kubectl logs -f -n mcp deploy/mcp-server
+
+  logs:gateway:
+    desc: Follow the agentgateway proxy's JSON access log
+    cmds:
+      - kubectl logs -f -n agentgateway-system deploy/agentgateway-proxy
+
+  logs:vault:
+    desc: Follow Vault's audit and server log
+    cmds:
+      - kubectl logs -f vault-0 -n vault
+
+  docs:diagrams:
+    desc: Render the doc diagrams (docs/diagrams/*.py -> docs/images/*.png); needs uv and Graphviz
+    dir: docs/diagrams
+    cmds:
+      - |
+        unset VIRTUAL_ENV  # use docs/diagrams/.venv, not an outer activated venv
+        for f in architecture token_flow policy_chain dynamic_db; do
+          echo "Rendering ${f}..."
+          uv run --frozen python "${f}.py"
+        done
+
+  status:
+    desc: Show cluster, Vault, gateway and MCP server status
+    silent: true
+    cmds:
+      - kubectl get nodes
+      - kubectl get pods -n vault -o wide 2>/dev/null || true
+      - kubectl get pods -n agentgateway-system -o wide 2>/dev/null || true
+      - kubectl get pods -n mcp -o wide 2>/dev/null || true
+      - kubectl get pods -n postgres -o wide 2>/dev/null || true
+      - kubectl get pods -n agents -o wide 2>/dev/null || true
+      - kubectl get gateway,httproute,agentgatewaypolicy,agentgatewaybackend -A 2>/dev/null || true
+      - kubectl exec vault-0 -n vault -- vault status 2>/dev/null || true

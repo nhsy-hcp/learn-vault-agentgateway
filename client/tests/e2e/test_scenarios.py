@@ -1,0 +1,444 @@
+"""End-to-end scenarios S1-S27 on the running lab; `task demo:<group>` runs one group verbosely."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import subprocess
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import MODERN, agent_cli, kubectl, payload, psql, rpc, vault
+
+from agent_client.client import list_tools
+from agent_client.mint import decode_claims, forge, mint, vault_addr
+
+WHOAMI = {"name": "whoami", "arguments": {}}
+
+
+# --- authentication ---------------------------------------------------------------------------
+
+
+def test_auth_no_token_401():
+    """S1: no token, no entry."""
+    assert rpc(None, "server/discover").status_code == 401
+
+
+def test_exchange_claims(reporting_token):
+    """S2: the Vault JWT carries the role from Vault entity metadata and the pod's namespace."""
+    claims = decode_claims(reporting_token)
+    assert claims["iss"] == "http://vault.vault.svc.cluster.local:8200/v1/identity/oidc"
+    assert claims["aud"] == "mcp-gateway"
+    assert (claims["agent"], claims["role"], claims["k8s_namespace"]) == (
+        "reporting-agent",
+        "reader",
+        "agents",
+    )
+    assert claims["exp"] - claims["iat"] == 300
+
+
+def test_audience_wrong_aud_401():
+    """S3: a JWT minted for another audience is refused."""
+    assert rpc(mint("reporting-agent", role="other-service"), "server/discover").status_code == 401
+
+
+def test_forged_role_claim_401(reporting_token):
+    """S4: changing the role claim breaks the signature."""
+    forged = forge(reporting_token, role="operator")
+    assert rpc(forged, "server/discover").status_code == 401
+
+
+def test_exchange_wrong_serviceaccount_refused():
+    """S6: reporting-agent's SA token cannot log in to Vault as orders-agent."""
+    sa = kubectl("create", "token", "reporting-agent", "-n", "agents", "--audience", "vault").stdout
+    resp = httpx.post(
+        f"{vault_addr()}/v1/auth/kubernetes/login", json={"role": "orders-agent", "jwt": sa.strip()}
+    )
+    assert resp.status_code in (400, 403)
+
+
+def test_exchange_wrong_sa_audience_refused():
+    """S7: a ServiceAccount token for the API server audience is not accepted by Vault."""
+    sa = kubectl("create", "token", "reporting-agent", "-n", "agents").stdout
+    resp = httpx.post(
+        f"{vault_addr()}/v1/auth/kubernetes/login",
+        json={"role": "reporting-agent", "jwt": sa.strip()},
+    )
+    assert resp.status_code in (400, 403)
+
+
+@pytest.mark.slow
+def test_expiry_short_ttl_token_401():
+    """S5: a 5 s token is accepted, then refused once exp + the gateway's 60 s skew has passed."""
+    token = mint("reporting-agent", role="mcp-gateway-short")
+    assert rpc(token, "server/discover").status_code == 200
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        if rpc(token, "server/discover").status_code == 401:
+            return
+        time.sleep(5)
+    pytest.fail("short-TTL token still accepted after 120 s")
+
+
+def test_revocation_deleted_pod_token_refused():
+    """S8: a pod-bound SA token stops working at Vault once its pod is gone."""
+    pod = kubectl(
+        "get",
+        "pod",
+        "-n",
+        "agents",
+        "-l",
+        "app.kubernetes.io/name=reporting-agent",
+        "-o",
+        "jsonpath={.items[0].metadata.name}",
+    ).stdout
+    sa = kubectl("exec", "-n", "agents", pod, "--", "cat", "/var/run/secrets/vault/token").stdout
+    login = {"role": "reporting-agent", "jwt": sa.strip()}
+    assert httpx.post(f"{vault_addr()}/v1/auth/kubernetes/login", json=login).status_code == 200
+    try:
+        kubectl("delete", "pod", "-n", "agents", pod, "--wait=true")
+        resp = httpx.post(f"{vault_addr()}/v1/auth/kubernetes/login", json=login)
+        assert resp.status_code == 403
+    finally:
+        # Later pod scenarios need the replacement pod
+        kubectl("rollout", "status", "deploy/reporting-agent", "-n", "agents", "--timeout=2m")
+
+
+# --- per-tool RBAC on MCP 2026-07-28 ------------------------------------------------------------
+
+READ_TOOLS = {"get_order", "list_orders", "whoami"}
+
+
+def tool_names(token: str) -> set[str]:
+    return {t["name"] for t in payload(rpc(token, "tools/list"))["result"]["tools"]}
+
+
+def test_rbac_reader_sees_only_read_tools(reporting_token):
+    """S9: tools/list for a reader hides cancel_order."""
+    resp = rpc(reporting_token, "tools/list")
+    assert resp.status_code == 200
+    assert tool_names(reporting_token) == READ_TOOLS
+    assert "mcp-session-id" not in resp.headers  # 2026-07-28: no protocol sessions
+
+
+def test_rbac_reader_list_orders_from_postgres(reporting_token):
+    """S10: a reader lists orders; the rows come from PostgreSQL."""
+    result = payload(
+        rpc(reporting_token, "tools/call", name="list_orders", arguments={"status": "shipped"})
+    )["result"]
+    assert result["isError"] is False
+    assert {o["customer"] for o in result["structuredContent"]["result"]} >= {"globex"}
+
+
+def test_rbac_deny_reader_cancel_order(reporting_token):
+    """S11: a reader calling cancel_order gets HTTP 400 / -32602, as if the tool did not exist."""
+    resp = rpc(reporting_token, "tools/call", name="cancel_order", arguments={"order_id": 1})
+    assert resp.status_code == 400
+    assert payload(resp)["error"]["code"] == -32602
+
+
+def test_rbac_deny_header_spoofing(reporting_token):
+    """S12: Mcp-Name says get_order but the body calls cancel_order: never executed."""
+    resp = rpc(
+        reporting_token,
+        "tools/call",
+        headers={"mcp-name": "get_order"},
+        name="cancel_order",
+        arguments={"order_id": 1},
+    )
+    msg = payload(resp)
+    assert "result" not in msg or msg["result"].get("isError") is True
+    assert msg.get("error", {}).get("code") in (-32020, -32602)
+
+
+def test_rbac_operator_cancels_pending_order(orders_token):
+    """S13: an operator sees every tool and cancels an order; PostgreSQL records who did it."""
+    assert tool_names(orders_token) == READ_TOOLS | {"cancel_order"}
+    order_id = int(
+        psql(
+            "INSERT INTO orders.items (customer, status, total_pence) "
+            "VALUES ('e2e-customer', 'pending', 100) RETURNING id"
+        ).splitlines()[0]
+    )
+    result = payload(
+        rpc(orders_token, "tools/call", name="cancel_order", arguments={"order_id": order_id})
+    )["result"]
+    assert result["isError"] is False
+    assert result["structuredContent"]["status"] == "cancelled"
+    row = psql(f"SELECT status, cancelled_by FROM orders.items WHERE id = {order_id}")
+    assert row == "cancelled|orders-agent"
+
+
+def test_guardrail_bulk_export_blocked(orders_token):
+    """S14: list_orders with limit > 50 is rejected by the gateway guardrail, even for operators."""
+    resp = rpc(orders_token, "tools/call", name="list_orders", arguments={"limit": 500})
+    assert resp.status_code == 200
+    result = payload(resp)["result"]
+    assert result["isError"] is True
+    assert "bulk export blocked" in result["content"][0]["text"]
+    # A string limit must not slip past the CEL comparison either
+    resp = rpc(orders_token, "tools/call", name="list_orders", arguments={"limit": "500"})
+    assert payload(resp)["result"]["isError"] is True
+    ok = payload(rpc(orders_token, "tools/call", name="list_orders", arguments={"limit": 50}))
+    assert ok["result"]["isError"] is False
+
+
+# --- protocol negotiation -----------------------------------------------------------------------
+
+
+def test_negotiation_sdk_auto_picks_2026(reporting_token):
+    """S15: the SDK client probes server/discover through the gateway and settles on 2026-07-28."""
+    version, tools = asyncio.run(list_tools(reporting_token, mode="auto"))
+    assert (version, set(tools)) == (MODERN, READ_TOOLS)
+
+
+def test_negotiation_legacy_handshake_still_enforced(reporting_token):
+    """S16: a client forced to the 2025-11-25 handshake gets the same RBAC."""
+    version, tools = asyncio.run(list_tools(reporting_token, mode="legacy"))
+    assert (version, set(tools)) == ("2025-11-25", READ_TOOLS)
+
+
+# --- agents in pods -----------------------------------------------------------------------------
+
+
+def test_pod_agents_hold_only_vault_audience_token():
+    """S17: agent pods mount only the aud=vault projected token, no API-server token."""
+    out = kubectl("exec", "-n", "agents", "deploy/orders-agent", "--", "ls", "/var/run/secrets")
+    assert out.stdout.split() == ["vault"]  # no kubernetes.io API token mounted
+
+
+def test_pod_rbac_end_to_end():
+    """S18: the same RBAC from inside the agent pods, each holding only its SA token."""
+    rc, out = agent_cli("reporting-agent", "list")
+    assert (rc, out["protocol"], set(out["tools"])) == (0, MODERN, READ_TOOLS)
+    rc, out = agent_cli("reporting-agent", "call", "cancel_order", "order_id=1")
+    assert (rc, out["error"]) == (2, "unknown resource")
+    rc, out = agent_cli("orders-agent", "call", "whoami")
+    assert (rc, out["result"]["agent"], out["result"]["role"]) == (0, "orders-agent", "operator")
+
+
+# --- bypass and audit ---------------------------------------------------------------------------
+
+DIRECT = (
+    "import urllib.request as u;"
+    "r=u.Request('http://mcp-server.mcp.svc.cluster.local:8000/mcp',data=b'{}',"
+    "headers={'content-type':'application/json'});"
+    "\ntry:\n u.urlopen(r,timeout=5)"
+    "\nexcept Exception as e:"
+    "\n c=getattr(e,'code',None)"
+    "\n m=str(getattr(e,'reason',e))"
+    "\n print(c or ('timeout' if 'timed out' in m else 'refused' if 'refused' in m else m))"
+)
+
+
+def probe_from_proxy_pod() -> str:
+    """Run DIRECT in a throwaway pod labelled like the proxy, in agentgateway-system."""
+    name = f"bypass-probe-{uuid.uuid4().hex[:6]}"
+    try:
+        kubectl(
+            "run",
+            name,
+            "-n",
+            "agentgateway-system",
+            "--restart=Never",
+            "--labels=app.kubernetes.io/name=agentgateway-proxy",
+            "--image=localhost/mcp-agent:local",
+            "--image-pull-policy=Never",
+            "--",
+            "python",
+            "-c",
+            DIRECT,
+        )
+        kubectl(
+            "wait",
+            "-n",
+            "agentgateway-system",
+            f"pod/{name}",
+            "--for=jsonpath={.status.phase}=Succeeded",
+            "--timeout=90s",
+        )
+        return kubectl("logs", "-n", "agentgateway-system", name).stdout.strip()
+    finally:
+        kubectl(
+            "delete",
+            "pod",
+            "-n",
+            "agentgateway-system",
+            name,
+            "--ignore-not-found",
+            "--wait=false",
+            check=False,
+        )
+
+
+def test_bypass_without_jwt_401():
+    """S19: even from the proxy's position, a request without a Vault JWT gets 401."""
+    assert probe_from_proxy_pod() == "401"
+
+
+def test_bypass_blocked_by_networkpolicy():
+    """S20: from the agents namespace the connection is refused (k3s NetworkPolicy rejects it)."""
+    out = kubectl("exec", "-n", "agents", "deploy/reporting-agent", "--", "python", "-c", DIRECT)
+    assert out.stdout.strip() in ("refused", "timeout")
+    # The Service itself is up: the same request from the proxy's position reaches the server
+    assert probe_from_proxy_pod() == "401"
+
+
+def test_log_access_log_has_agent_identity(orders_token):
+    """S21: the access log names the agent, its role, the tool and the protocol of a tools/call."""
+    since = time.time()
+    rpc(orders_token, "tools/call", **WHOAMI)
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        logs = kubectl(
+            "logs", "-n", "agentgateway-system", "deploy/agentgateway-proxy", "--since=1m"
+        )
+        entries = [json.loads(ln) for ln in logs.stdout.splitlines() if ln.startswith("{")]
+        calls = [
+            e
+            for e in entries
+            if e.get("mcp_method") == "tools/call"
+            and e.get("agent") == "orders-agent"
+            and _ts(e["time"]) >= since - 1
+        ]
+        if calls:
+            last = calls[-1]
+            assert (last["agent_role"], last["mcp_protocol"], last["mcp_tool"]) == (
+                "operator",
+                MODERN,
+                "whoami",
+            )
+            return
+        time.sleep(2)
+    pytest.fail("no access-log entry for the orders-agent tools/call")
+
+
+def _ts(value: str) -> float:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+
+# --- PostgreSQL dynamic credentials ------------------------------------------------------------
+
+
+def server_db_user(token: str) -> str:
+    result = payload(rpc(token, "tools/call", **WHOAMI))["result"]
+    return result["structuredContent"]["database_user"]
+
+
+def test_db_dynamic_user(orders_token):
+    """S22: the server queries PostgreSQL as a Vault-created, expiring user."""
+    user = server_db_user(orders_token)
+    assert user.startswith("v-")
+    assert psql(f"SELECT rolvaliduntil IS NOT NULL FROM pg_roles WHERE rolname = '{user}'") == "t"
+    assert psql(f"SELECT pg_has_role('{user}', 'mcp_orders', 'member')") == "t"
+
+
+def test_db_least_privilege(orders_token):
+    """S23: the dynamic user can read orders and update status, nothing else."""
+    user = server_db_user(orders_token)
+    checks = {
+        "has_table_privilege('{u}', 'orders.items', 'SELECT')": "t",
+        "has_column_privilege('{u}', 'orders.items', 'status', 'UPDATE')": "t",
+        "has_column_privilege('{u}', 'orders.items', 'total_pence', 'UPDATE')": "f",
+        "has_table_privilege('{u}', 'orders.items', 'DELETE')": "f",
+        "has_table_privilege('{u}', 'payments.card_tokens', 'SELECT')": "f",
+    }
+    for expr, want in checks.items():
+        assert psql("SELECT " + expr.format(u=user)) == want, expr
+
+
+ROTATED_CHECK = (
+    "import sys, psycopg\n"
+    "try:\n"
+    "    psycopg.connect(host='postgres.postgres.svc.cluster.local', dbname='orders',\n"
+    "                    user='vault_admin', password=sys.stdin.read(),\n"
+    "                    connect_timeout=5).close()\n"
+    "    print('login ok')\n"
+    "except psycopg.OperationalError as e:\n"
+    "    print(e)\n"
+)
+
+
+def test_db_root_password_rotated():
+    """S24: Vault rotated vault_admin's bootstrap password, so the stored one no longer works.
+
+    Checked over the network from the MCP server pod: inside the PostgreSQL pod, 127.0.0.1 is
+    trusted without a password, so a local check would prove nothing.
+    """
+    secret = kubectl(
+        "get",
+        "secret",
+        "postgres-credentials",
+        "-n",
+        "postgres",
+        "-o",
+        "jsonpath={.data.vault-admin-password}",
+    ).stdout
+    out = subprocess.run(
+        [
+            "kubectl",
+            "exec",
+            "-i",
+            "-n",
+            "mcp",
+            "deploy/mcp-server",
+            "--",
+            "python",
+            "-c",
+            ROTATED_CHECK,
+        ],
+        input=base64.b64decode(secret).decode(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "password authentication failed" in out.stdout
+
+
+def test_db_revoke_recovers_with_new_user(orders_token):
+    """S25: revoking the server's leases drops its user; the next tool call gets a new one."""
+    before = server_db_user(orders_token)
+    vault("lease", "revoke", "-sync", "-prefix", "database/creds/mcp-orders")
+    assert psql(f"SELECT count(*) FROM pg_roles WHERE rolname = '{before}'") == "0"
+    after = server_db_user(orders_token)
+    assert after.startswith("v-") and after != before
+
+
+# --- agentgateway admin UI -----------------------------------------------------------------------
+
+UI_URL = "http://localhost:15000"
+
+
+def ui_login() -> tuple[str, str]:
+    """AGW_UI_USER / AGW_UI_PASSWORD from the environment or the project's .env."""
+    values = {k: os.environ[k] for k in ("AGW_UI_USER", "AGW_UI_PASSWORD") if os.environ.get(k)}
+    env_file = Path(__file__).resolve().parents[3] / ".env"
+    if env_file.is_file():
+        for line in env_file.read_text().splitlines():
+            key, _, value = line.removeprefix("export ").partition("=")
+            if key in ("AGW_UI_USER", "AGW_UI_PASSWORD") and value:
+                values.setdefault(key, value)
+    return values.get("AGW_UI_USER", "admin"), values["AGW_UI_PASSWORD"]
+
+
+def test_ui_requires_basic_auth():
+    """S26: the admin UI on localhost:15000 (k3d NodePort) needs the htpasswd login."""
+    assert httpx.get(f"{UI_URL}/ui/", timeout=10).status_code == 401
+    assert httpx.get(f"{UI_URL}/ui/", auth=("admin", "wrong"), timeout=10).status_code == 401
+    resp = httpx.get(f"{UI_URL}/ui/", auth=ui_login(), timeout=10, follow_redirects=True)
+    assert resp.status_code == 200
+    assert "html" in resp.headers.get("content-type", "")
+
+
+def test_ui_admin_api_read_only():
+    """S27: logged in, config_dump is readable but state-changing admin calls are refused."""
+    auth = ui_login()
+    assert httpx.get(f"{UI_URL}/config_dump", auth=auth, timeout=10).status_code == 200
+    resp = httpx.post(f"{UI_URL}/logging?level=debug", auth=auth, timeout=10)
+    assert resp.status_code == 403

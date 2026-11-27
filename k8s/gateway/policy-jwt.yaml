@@ -1,0 +1,24 @@
+# Every request on the MCP listener needs a Vault-issued JWT with aud=mcp-gateway (the ui listener
+# uses basic auth instead, k8s/gateway/ui.yaml).
+# JWKS is fetched from Vault in-cluster; issuer must match the iss Vault puts in the token.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: jwt-vault
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agentgateway-proxy
+      sectionName: http
+  traffic:
+    jwtAuthentication:
+      mode: Strict
+      providers:
+        - issuer: http://vault.vault.svc.cluster.local:8200/v1/identity/oidc
+          audiences: [mcp-gateway]
+          jwks:
+            remote:
+              url: http://vault.vault.svc.cluster.local:8200/v1/identity/oidc/.well-known/keys
+              cacheDuration: 5m

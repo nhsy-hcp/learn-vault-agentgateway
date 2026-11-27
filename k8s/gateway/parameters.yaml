@@ -1,0 +1,20 @@
+# Proxy deployment overrides: fixed NodePorts (k3d maps localhost:13000 -> 30300 for MCP and
+# localhost:15000 -> 31500 for the admin UI) and JSON logs.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: agentgateway-proxy
+  namespace: agentgateway-system
+spec:
+  logging:
+    format: json
+  service:
+    spec:
+      type: NodePort
+      ports:
+        - name: http
+          port: 8080
+          nodePort: 30300
+        - name: ui
+          port: 8081
+          nodePort: 31500

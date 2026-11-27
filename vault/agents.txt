@@ -1,0 +1,3 @@
+# agent-name gateway-role (operator: all tools, reader: list_orders, get_order, whoami)
+orders-agent operator
+reporting-agent reader

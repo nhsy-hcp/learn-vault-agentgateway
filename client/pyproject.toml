@@ -1,0 +1,40 @@
+[project]
+name = "agent-client"
+version = "0.1.0"
+description = "Demo MCP agents: exchange a ServiceAccount token for a Vault identity JWT and call tools through agentgateway"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "httpx>=0.29.0",
+    "httpx2>=2.16.2",
+    "mcp>=2.3,<3",
+]
+
+[project.scripts]
+agent-mint = "agent_client.mint:main"
+agent-client = "agent_client.client:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+pythonpath = ["tests/e2e"]
+markers = ["slow: waits for a short-TTL token to expire"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S603", "S607", "S608"]

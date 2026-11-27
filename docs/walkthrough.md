@@ -1,0 +1,150 @@
+# Walkthrough: agentgateway, Vault JWTs and dynamic PostgreSQL credentials
+
+Two agent pods call an orders MCP server through agentgateway. Neither the agents nor the server hold a static
+secret: each pod proves who it is with its projected Kubernetes ServiceAccount token, and Vault turns that into
+something short-lived. Agents get a 5-minute JWT for the gateway; the server gets a 10-minute PostgreSQL user.
+
+![Token flow](images/token-flow.png)
+
+## Build the lab
+
+```bash
+task init          # pre-commit hooks, Helm repo, .env, both uv projects
+task all           # every step below, then verify
+```
+
+A fresh run takes about 6 minutes. `task all` stops at the first failing step. Re-running it is safe.
+
+| Step | Task | Result |
+| --- | --- | --- |
+| Cluster | `cluster:up` | k3d `agw-mcp-auth`; host ports 8200 (Vault), 13000 (gateway MCP) and 15000 (admin UI) |
+| Vault | `install` (= `install:vault`, `init:vault`, `unseal:vault`, `config:vault`) | Vault CE 2.2.1, single-node Raft, unsealed, audit to stdout |
+| Identity | `config:oidc` | `auth/kubernetes`, one role and entity per agent, OIDC key `agents`, roles `mcp-gateway`, `mcp-gateway-short`, `other-service` |
+| Database | `install:postgres`, `config:db-secret` | Database `orders`, connection `orders` (root rotated), role `mcp-orders`, Kubernetes auth role `mcp-server` |
+| Gateway | `install:gateway-api`, `install:agentgateway` | Gateway API CRDs v1.6.3, agentgateway v1.7.0 controller |
+| Server | `deploy:mcp-server` | Images built and imported; `mcp/mcp-server` with its own ServiceAccount |
+| Policies | `deploy:gateway` | Gateway, JWT and access-log policies, MCP backend, route, RBAC, guardrail and passthrough; admin UI listener and its login (`ui:password`) |
+| Agents | `deploy:agents`, `verify` | `agents/orders-agent` and `agents/reporting-agent` pods |
+
+## The identities
+
+| Identity | ServiceAccount | Vault login | Gets |
+| --- | --- | --- | --- |
+| `orders-agent` | `agents/orders-agent` | `auth/kubernetes/role/orders-agent` | JWT with `role: operator` |
+| `reporting-agent` | `agents/reporting-agent` | `auth/kubernetes/role/reporting-agent` | JWT with `role: reader` |
+| orders MCP server | `mcp/mcp-server` | `auth/kubernetes/role/mcp-server` | `database/creds/mcp-orders`: a `v-…` user in group `mcp_orders` |
+
+The role claim comes from the Vault entity's metadata (`vault/agents.txt`), not from anything on the
+ServiceAccount, so editing Kubernetes objects cannot escalate an agent. Every pod sets
+`automountServiceAccountToken: false` and mounts only a projected token with `audience: vault`.
+
+The JWT claims template:
+
+```json
+{"agent": {{identity.entity.name}}, "role": {{identity.entity.metadata.role}},
+ "k8s_namespace": {{identity.entity.aliases.<k8s-accessor>.metadata.service_account_namespace}}}
+```
+
+## The gateway policies
+
+![Gateway policies](images/policy-chain.png)
+
+| Resource | File | Does |
+| --- | --- | --- |
+| `AgentgatewayPolicy jwt-vault` | `k8s/gateway/policy-jwt.yaml` | Strict JWT auth: issuer and audience pinned, JWKS from Vault in-cluster |
+| `AgentgatewayPolicy accesslog-agent` | `k8s/gateway/policy-accesslog.yaml` | Adds `agent`, `agent_role`, `mcp_method`, `mcp_tool`, `mcp_protocol` to the access log |
+| `AgentgatewayPolicy orders-mcp` | `k8s/mcp-server/policy-backend.yaml` | Tool RBAC, bulk-export guardrail, JWT passthrough to the server |
+| `AgentgatewayPolicy agentgateway-ui` | `k8s/gateway/ui.yaml` | Basic auth (htpasswd Secret) and GET/HEAD only on the admin UI listener |
+| `NetworkPolicy` | `k8s/mcp-server/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | Only the proxy reaches the server; only the server and Vault reach PostgreSQL |
+
+The RBAC rule is one CEL expression, because the entries in `matchExpressions` are ANDed:
+
+```cel
+mcp.tool.name in ["list_orders", "get_order", "whoami"] ||
+(mcp.tool.name == "cancel_order" && jwt.role == "operator")
+```
+
+## The database
+
+![Dynamic database credentials](images/dynamic-db.png)
+
+`mcp_orders` may `SELECT` `orders.items` and `UPDATE` only its `status` and `cancelled_by` columns. It has no grant
+on `payments.card_tokens`, which sits in the same database. `cancel_order` records the calling agent (from the
+verified JWT) in `cancelled_by`. `task db:users` lists the `v-…` users Vault has created.
+
+## MCP 2026-07-28 on the wire
+
+The SDK client sends `server/discover` first, then self-contained requests with no `initialize` and no
+`Mcp-Session-Id`:
+
+```http
+POST /mcp
+Authorization: Bearer <vault-jwt>
+MCP-Protocol-Version: 2026-07-28
+Mcp-Method: tools/call
+Mcp-Name: cancel_order
+
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cancel_order","arguments":{"order_id":3},
+ "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28", ...}}}
+```
+
+A client pinned to the 2025-11-25 handshake still works, under the same policies.
+
+## Watching the demo
+
+- Admin UI: `task ui` prints the URL and login. Open http://localhost:15000/ui/ and sign in as `admin` with
+  `AGW_UI_PASSWORD` from `.env` (`task ui:password` generates it if empty; the cluster stores only an apr1 hash).
+  k3d maps host port 15000 to NodePort 31500 on the gateway's `ui` listener, which proxies to the admin server on
+  the proxy's own loopback (127.0.0.1:15000), so no `kubectl port-forward` is needed. The UI is read-only, and the
+  listener allows only GET and HEAD, so the admin API's `POST /logging` and `/quitquitquit` are refused.
+
+- Gateway: `task logs:gateway` prints one JSON line per request with `agent`, `agent_role`, `mcp_method`,
+  `mcp_tool` and `mcp_protocol`.
+- Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
+- Vault: `task logs:vault` shows every Kubernetes login, token mint and database lease.
+- Database: `task db:users`.
+
+Run the agents yourself:
+
+```bash
+task token AGENT=orders-agent                                  # exchange an SA token, print the claims
+task agent AGENT=reporting-agent -- list                       # inside the pod: the three read tools
+task agent AGENT=reporting-agent -- call cancel_order order_id=3   # unknown resource
+task agent AGENT=orders-agent -- call cancel_order order_id=3      # cancelled, cancelled_by orders-agent
+task agent AGENT=orders-agent -- call whoami                   # agent, role and the v-… database user
+```
+
+## Scenarios
+
+| # | Task | Shows |
+| --- | --- | --- |
+| 1, 3, 4 | `task demo:auth` | `401` without a token, with `aud=other-service`, or with a forged `role` claim |
+| 2, 6, 7 | `task demo:exchange` | The JWT carries `agent`, `role` and `k8s_namespace`; another agent's SA token or an API-server-audience token is refused by Vault |
+| 5 | `task demo:expiry` | A 5 s token is refused once `exp` plus the gateway's 60 s clock skew has passed (about 1 min) |
+| 8 | `task demo:revoke` | A deleted pod's SA token can no longer log in to Vault |
+| 9-13, 17, 18 | `task demo:rbac` | Readers see three tools; `cancel_order` gives HTTP 400 / `-32602`; a spoofed `Mcp-Name` header is not executed; operators cancel and PostgreSQL records who; the same from inside the pods, which hold only the Vault-audience token |
+| 14 | `task demo:guardrail` | `list_orders` with `limit` over 50 returns `isError: true` for every role |
+| 15, 16 | `task demo:protocol` | The SDK settles on 2026-07-28; a legacy handshake client gets the same RBAC |
+| 19, 20 | `task demo:bypass` | Calling the server directly: `401` without a JWT, refused by NetworkPolicy from the agents namespace |
+| 21 | `task demo:audit` | The access-log line names agent, role, tool and protocol |
+| 22-24 | `task demo:db` | The server's user is a Vault `v-…` user with an expiry, can only read orders and update status, and Vault has rotated the bootstrap admin password |
+| 25 | `task demo:db-revoke` | Revoking the server's leases drops its user; the next tool call gets a new one |
+| 26, 27 | `task demo:ui` | The admin UI needs the htpasswd login; `config_dump` is readable, `POST /logging` is refused |
+
+`task test:e2e` runs all 27 (about 2 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
+unit tests and `verify`.
+
+## After a laptop restart
+
+```bash
+task cluster:up && task unseal:vault && task verify
+```
+
+Vault keeps its data on the Raft volume. It always starts sealed; agents and the server cannot get credentials until
+it is unsealed.
+
+## Tear down
+
+```bash
+task clean   # deletes the cluster and vault-init.json (asks first)
+```
