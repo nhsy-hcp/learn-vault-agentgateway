@@ -48,7 +48,7 @@ walkthrough is `docs/walkthrough.md`.
 | `templates/` | MCP server and agent Deployments rendered with `envsubst` |
 | `app/`, `client/` | MCP server; agent CLIs (`agent-client` for MCP, `agent-llm` for Claude) with unit and e2e tests |
 | `docs/` | Walkthrough, troubleshooting, diagram sources (`docs/diagrams`) and rendered images |
-| `.github/workflows/ci.yml` | Lint and unit tests; e2e on k3d for every ref except `main` (skipped under act). Doc-only pushes do not trigger CI. Tools come from `scripts/ci-install-tools.sh` |
+| `.github/workflows/ci.yml` | Lint and unit tests; e2e on k3d only when started manually (skipped under act). Doc-only pushes do not trigger CI. Tools come from `scripts/ci-install-tools.sh` |
 
 ## Common tasks
 
