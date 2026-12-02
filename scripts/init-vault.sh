@@ -12,20 +12,8 @@ if [ ! -f .env ]; then
   log ".env created from .env.template"
 fi
 
-# The pod is Running before the listener accepts connections: wait until `vault status` answers
-# (exit 0 unsealed, 2 sealed; 1 means it could not connect)
-initialized=""
-for i in $(seq 1 30); do
-  rc=0
-  status="$(vault_cmd_notoken status -format=json 2>/dev/null)" || rc=$?
-  if [ "${rc}" -ne 1 ] && [ -n "${status}" ]; then
-    initialized="$(jq -r '.initialized' <<<"${status}")"
-    break
-  fi
-  echo "  Attempt ${i}/30 - waiting for the Vault listener..."
-  sleep 2
-done
-[ -n "${initialized}" ] || { err "Vault did not answer vault status"; exit 1; }
+status="$(wait_vault_status)"
+initialized="$(jq -r '.initialized' <<<"${status}")"
 
 if [ -f "${INIT_FILE}" ] || [ "${initialized}" = "true" ]; then
   echo "Vault is already initialised (initialized=${initialized:-unknown}, ${INIT_FILE} present: $([ -f "${INIT_FILE}" ] && echo yes || echo no))."

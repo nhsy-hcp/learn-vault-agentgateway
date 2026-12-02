@@ -3,6 +3,8 @@
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Every request gets 401 after Vault was re-initialised | The gateway still has the old JWKS | `task config:oidc gateway:reload` |
+| Every request gets 401 on a lab left running for weeks | Vault rotated the signing key (every 30 days) and the gateway still has the old JWKS | `task gateway:reload` |
+| A removed or renamed agent still works | Tasks only add or update agents; removing a line from `vault/agents.txt` leaves its Vault role, entity and pod | `task clean && task all` |
 | 401 with a fresh token | `iss` differs from the policy issuer (Vault `issuer` reset) | `task config:oidc`; check `task token` shows `iss=http://vault.vault.svc.cluster.local:8200/v1/identity/oidc` |
 | `task token` fails with `serviceaccounts "…" not found` | Agent ServiceAccounts not created yet | `task deploy:agents` |
 | Vault login `service account name not authorized` | SA token used with another agent's Vault role | Use the role named after the ServiceAccount |

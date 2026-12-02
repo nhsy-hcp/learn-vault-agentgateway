@@ -10,7 +10,8 @@ source "$(dirname "$0")/lib.sh"
 
 kubectl wait --for=jsonpath='{.status.phase}'=Running pod/"${VAULT_POD}" -n "${VAULT_NS}" --timeout=5m
 
-if [ "$(vault_cmd_notoken status -format=json 2>/dev/null | jq -r '.sealed')" = "false" ]; then
+status="$(wait_vault_status)"
+if [ "$(jq -r '.sealed' <<<"${status}")" = "false" ]; then
   log "Vault is already unsealed"
 else
   # Keys go on stdin (key=-); `vault operator unseal <key>` would put them on the command line

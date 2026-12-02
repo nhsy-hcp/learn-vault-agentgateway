@@ -43,3 +43,21 @@ vault_cmd_in() {
 vault_cmd_notoken() {
   kubectl exec -i "${VAULT_POD}" -n "${VAULT_NS}" -- vault "$@"
 }
+
+# Wait until `vault status` answers and print its JSON. The pod is Running before the listener accepts
+# connections (and right after a cluster start its phase may be stale). Exit 0 is unsealed, 2 sealed, 1 no answer.
+wait_vault_status() {
+  local i rc status
+  for i in $(seq 1 30); do
+    rc=0
+    status="$(vault_cmd_notoken status -format=json 2>/dev/null </dev/null)" || rc=$?
+    if [ "${rc}" -ne 1 ] && [ -n "${status}" ]; then
+      printf '%s\n' "${status}"
+      return 0
+    fi
+    echo "  Attempt ${i}/30 - waiting for the Vault listener..." >&2
+    sleep 2
+  done
+  err "Vault did not answer vault status"
+  return 1
+}

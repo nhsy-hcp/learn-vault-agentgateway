@@ -52,6 +52,27 @@ def test_gateway_roll_follows_applied_configmap_not_local_file(tmp_path):
     assert rolled_checksum(tmp_path, "8") != applied
 
 
+def test_unseal_waits_for_vault_listener(tmp_path):
+    shutil.copytree(REPO / "scripts", tmp_path / "scripts")
+    (tmp_path / "vault-init.json").write_text('{"unseal_keys_b64": ["a", "b", "c"]}')
+    # No answer to the first status call, sealed after that; unsealing before an answer fails
+    stub(
+        tmp_path / "bin",
+        "kubectl",
+        'case "$*" in\n'
+        '  *"status -format=json"*)\n'
+        "    if [ ! -f asked ]; then touch asked; exit 1; fi\n"
+        "    touch up; echo '{\"sealed\": true}'; exit 2 ;;\n"
+        "  *sys/unseal*) cat >/dev/null; [ -f up ] ;;\n"
+        '  *"vault status"*) echo "Sealed false" ;;\n'
+        "esac",
+    )
+    result = run(["scripts/unseal-vault.sh"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "waiting for the Vault listener" in result.stderr
+    assert "Vault unsealed" in result.stdout
+
+
 def clean(tmp: Path, k3d_exit: int) -> tuple[int, bool]:
     shutil.copy(REPO / "Taskfile.yml", tmp)
     (tmp / "vault-init.json").write_text("{}")

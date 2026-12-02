@@ -45,8 +45,9 @@ log "Policy mcp-agent"
 log "Identity OIDC issuer ${ISSUER}"
 vault_cmd write identity/oidc/config issuer="${ISSUER}" >/dev/null 2>&1
 
+# Long rotation: the gateway loads the JWKS only at start-up, so a lab left running would start refusing tokens
 vault_cmd write identity/oidc/key/agents algorithm=RS256 allowed_client_ids='*' \
-  rotation_period=24h verification_ttl=24h >/dev/null
+  rotation_period=720h verification_ttl=24h >/dev/null
 log "Signing key agents (RS256)"
 
 # Claims: agent (entity), role (entity metadata, set below) and the pod's namespace (alias metadata
