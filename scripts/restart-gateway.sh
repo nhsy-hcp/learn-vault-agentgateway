@@ -1,8 +1,9 @@
 #!/bin/bash
-# Roll the gateway when its config file, model catalog or one of its Secrets changed. It reads all of them
-# only at start-up (the htpasswd and the Anthropic key as env vars), so a checksum over the resourceVersions
-# of the applied ConfigMaps and Secrets (not the local files, which may not be applied yet) goes into a pod annotation: unchanged inputs mean no restart. Safe to
-# re-run; does nothing if the gateway is not deployed yet.
+# Roll the gateway when its config file, model catalog or one of its Secrets changed. The Secrets (the htpasswd
+# and the Anthropic key) are env vars, read only at start-up; it watches the config and catalog files, but a
+# restart applies changes at once and waits for readiness. A checksum over the resourceVersions of the applied
+# ConfigMaps and Secrets (not the local files, which may not be applied yet) goes into a pod annotation:
+# unchanged inputs mean no restart. Safe to re-run; does nothing if the gateway is not deployed yet.
 #
 # Usage: scripts/restart-gateway.sh
 set -euo pipefail
