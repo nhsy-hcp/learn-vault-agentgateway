@@ -1,7 +1,7 @@
 #!/bin/bash
 # Roll the gateway when its config file, model catalog or one of its Secrets changed. It reads all of them
-# only at start-up (the htpasswd and the Anthropic key as env vars), so a checksum over the ConfigMap file
-# and the Secrets' resourceVersions goes into a pod annotation: unchanged inputs mean no restart. Safe to
+# only at start-up (the htpasswd and the Anthropic key as env vars), so a checksum over the resourceVersions
+# of the applied ConfigMaps and Secrets (not the local files, which may not be applied yet) goes into a pod annotation: unchanged inputs mean no restart. Safe to
 # re-run; does nothing if the gateway is not deployed yet.
 #
 # Usage: scripts/restart-gateway.sh
@@ -18,11 +18,11 @@ if ! kubectl get deploy/agentgateway -n "${NS}" >/dev/null 2>&1; then
 fi
 
 versions=""
-for s in agentgateway-ui-htpasswd anthropic-api-key; do
-  versions="${versions}${s}=$(kubectl get secret "${s}" -n "${NS}" -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || true);"
+for s in configmap/agentgateway-config configmap/agentgateway-model-catalog \
+  secret/agentgateway-ui-htpasswd secret/anthropic-api-key; do
+  versions="${versions}${s}=$(kubectl get "${s}" -n "${NS}" -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null || true);"
 done
-checksum="$({ cat k8s/gateway/config.yaml k8s/gateway/catalog/model-catalog.json; printf '%s' "${versions}"; } \
-  | shasum -a 256 | cut -c1-16)"
+checksum="$(printf '%s' "${versions}" | shasum -a 256 | cut -c1-16)"
 current="$(kubectl get deploy/agentgateway -n "${NS}" \
   -o jsonpath='{.spec.template.metadata.annotations.lab/inputs-checksum}' 2>/dev/null || true)"
 if [ "${checksum}" != "${current}" ]; then

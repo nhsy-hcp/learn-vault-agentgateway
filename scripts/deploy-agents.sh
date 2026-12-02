@@ -1,5 +1,6 @@
 #!/bin/bash
-# Deploy the agent ServiceAccounts and one pod per agent in vault/agents.txt (namespace agents).
+# Deploy the agent ServiceAccounts, their egress NetworkPolicy and one pod per agent in vault/agents.txt
+# (namespace agents).
 # Safe to re-run.
 #
 # Usage: scripts/deploy-agents.sh <agent-image>
@@ -11,7 +12,7 @@ AGENT_IMAGE="${1:?Usage: deploy-agents.sh <agent-image>}"
 OUT_DIR=".tmp/rendered/agents"
 export AGENT_IMAGE
 
-kubectl apply -f k8s/agents/serviceaccounts.yaml >/dev/null
+kubectl apply -f k8s/agents/serviceaccounts.yaml -f k8s/agents/networkpolicy.yaml >/dev/null
 mkdir -p "${OUT_DIR}"
 
 agents="$(grep -v '^#' vault/agents.txt | awk 'NF {print $1}')"

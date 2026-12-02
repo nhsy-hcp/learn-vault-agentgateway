@@ -654,7 +654,11 @@ def test_gateway_analytics_by_agent_and_session(gw):
     assert logs and "pong" in (logs[0]["promptPreview"] or "")
 
 
-def pod_get(agent: str, path: str, password: str | None = None) -> str:
+LOADBALANCER = "k3d-agw-mcp-auth-serverlb"
+GATEWAY_SVC = f"agentgateway.{SA_NS}.svc.cluster.local:13000"
+
+
+def pod_get(agent: str, path: str, password: str | None = None, host: str = GATEWAY_SVC) -> str:
     """HTTP status of a GET from inside an agent pod to the gateway (password on stdin)."""
     code = (
         "import sys,base64,urllib.request as u\n"
@@ -665,7 +669,7 @@ def pod_get(agent: str, path: str, password: str | None = None) -> str:
     )
     out = subprocess.run(
         ["kubectl", "exec", "-i", "-n", "agents", f"deploy/{agent}", "--", "python", "-c", code,
-         f"http://agentgateway.{SA_NS}.svc.cluster.local:13000{path}"],
+         f"http://{host}{path}"],
         input=password or "", capture_output=True, text=True, check=False, timeout=60,
     )  # fmt: skip
     return out.stdout.strip()
@@ -689,6 +693,15 @@ def test_gateway_one_port_keeps_ui_and_traffic_apart(llm_token):
     # From an agent pod the UI refuses even the right password (source is not the laptop)
     assert pod_get("reporting-agent", "/api/runtime", auth[1]) == "403"
     assert pod_get("reporting-agent", "/ui/") == "401"
+    # Nor through the NodePort (node bridge, node address): the source stays the pod address
+    node = kubectl(
+        "get", "nodes", "-o", "jsonpath={.items[0].status.addresses[?(@.type=='InternalIP')].address}"
+    ).stdout  # fmt: skip
+    for host in ("10.42.0.1:30300", f"{node}:30300"):
+        assert pod_get("reporting-agent", "/api/runtime", auth[1], host) == "403", host
+    # Nor through k3d's load balancer or the host port, which the agents' egress policy cuts off
+    for host in (f"{LOADBALANCER}:30300", "host.k3d.internal:13000"):
+        assert pod_get("reporting-agent", "/api/runtime", auth[1], host) == "error", host
 
 
 # --- one endpoint per MCP server: /orders/mcp, /mcp (Playground copy), /terraform/mcp ----------

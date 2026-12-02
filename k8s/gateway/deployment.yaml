@@ -1,6 +1,6 @@
 # agentgateway (standalone mode): one pod (RWO volume + SQLite), config from the ConfigMap, Anthropic key from
 # an optional Secret (unset: calls get 401 upstream). The config checksum annotation is set by
-# scripts/deploy-gateway.sh so a config change rolls the pod.
+# scripts/restart-gateway.sh so a config change rolls the pod.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

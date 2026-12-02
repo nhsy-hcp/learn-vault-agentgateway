@@ -44,7 +44,7 @@ walkthrough is `docs/walkthrough.md`.
 | `Taskfile.yml` | All tasks; version pins at the top |
 | `scripts/` | Bash helpers invoked from the Taskfile |
 | `vault/` | Vault Helm values, policies, `agents.txt` (agent to gateway role), PostgreSQL manifest and bootstrap SQL |
-| `k8s/` | `gateway/` agentgateway (config, Deployment, PVC, Service, NetworkPolicy; `catalog/` its model price catalog), `mcp-server/` the orders server's NetworkPolicy (namespace `orders-mcp`), `terraform-mcp/` the Terraform MCP server (Deployment, Service, NetworkPolicy), `agents/` ServiceAccounts |
+| `k8s/` | `gateway/` agentgateway (config, Deployment, PVC, Service, NetworkPolicy; `catalog/` its model price catalog), `mcp-server/` the orders server's NetworkPolicy (namespace `orders-mcp`), `terraform-mcp/` the Terraform MCP server (Deployment, Service, NetworkPolicy), `agents/` ServiceAccounts and the agents' egress NetworkPolicy |
 | `templates/` | MCP server and agent Deployments rendered with `envsubst` |
 | `app/`, `client/` | MCP server; agent CLIs (`agent-client` for MCP, `agent-llm` for Claude) with unit and e2e tests |
 | `docs/` | Walkthrough, troubleshooting, diagram sources (`docs/diagrams`) and rendered images |
@@ -67,7 +67,7 @@ walkthrough is `docs/walkthrough.md`.
 | `task demo:*` | Runs one scenario group verbosely (see `docs/walkthrough.md`, Scenarios) |
 | `task test:ci` | Runs lint and the unit tests; with `E2E=true`, also builds the lab and runs `test:all` |
 | `task docs:diagrams` | Renders the diagrams (needs Graphviz) |
-| `task clean` | Deletes the cluster, `vault-init.json` and temporary files; keeps `.env` |
+| `task clean` | Deletes the cluster, then `vault-init.json` (kept if the delete fails) and temporary files; keeps `.env` |
 
 For the full list, run `task --list`.
 

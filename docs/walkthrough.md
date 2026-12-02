@@ -41,8 +41,9 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 | orders MCP server | `orders-mcp/mcp-server` | `auth/kubernetes/role/mcp-server` | `database/creds/mcp-orders`: a `v-…` user in group `mcp_orders` |
 
 The role claim comes from the Vault entity's metadata (`vault/agents.txt`), not from anything on the
-ServiceAccount, so editing Kubernetes objects cannot escalate an agent. Every pod sets
-`automountServiceAccountToken: false` and mounts only a projected token with `audience: vault`.
+ServiceAccount, so editing Kubernetes objects cannot escalate an agent. The agent and
+orders server pods set `automountServiceAccountToken: false` and mount only a projected token with
+`audience: vault`; the gateway and Terraform server pods mount no token at all.
 
 The JWT claims template:
 
@@ -81,7 +82,7 @@ The RBAC rule is one CEL expression:
 | --- | --- | --- |
 | Access log | `frontendPolicies.accessLog` in `config.yaml` | Adds `agent`, `agent_role`, `session`, `mcp_method`, `mcp_tool`, `mcp_protocol`; LLM calls also carry `gen_ai.*` model and tokens and `agw.ai.usage.cost.total` |
 | Request log | `config.database` on the PVC `agentgateway-data` | SQLite behind the UI's Analytics and Logs (LLM requests, with prompts) |
-| NetworkPolicy | `k8s/gateway/networkpolicy.yaml`, `k8s/mcp-server/networkpolicy.yaml`, `k8s/terraform-mcp/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | The gateway accepts port 13000 from the agents and the laptop only; only the gateway reaches the MCP servers; the Terraform server may only reach DNS and HTTPS outside the cluster; only the orders server and Vault reach PostgreSQL |
+| NetworkPolicy | `k8s/gateway/networkpolicy.yaml`, `k8s/mcp-server/networkpolicy.yaml`, `k8s/terraform-mcp/networkpolicy.yaml`, `k8s/agents/networkpolicy.yaml`, `vault/postgres/postgres.yaml` | The gateway accepts port 13000 from the agents and the laptop only; agent pods may only connect to other pods, nothing outside the cluster; only the gateway reaches the MCP servers; the Terraform server may only reach DNS and HTTPS outside the cluster; only the orders server and Vault reach PostgreSQL |
 
 ## The Terraform MCP server
 
@@ -140,8 +141,9 @@ Things to know about the UI:
   `403 UI is configured as read-only`). The file is the only source, so Haiku stays the only model and the JWT
   and RBAC policies cannot be changed from the UI.
 - **No Virtual API Keys.** The page is shown but keys are not enabled; the gateway accepts Vault JWTs only.
-- **Laptop only.** The UI requires the laptop as source (k3d's traffic reaches the pod from the node bridge
-  10.42.0.1 on this single-node cluster). An agent pod gets `401` without the password and `403` with it, so it can
+- **Laptop only.** The UI refuses any source in the pod network (10.42.0.0/16). The Service keeps source addresses
+  (`externalTrafficPolicy: Local`), so the laptop's traffic arrives from k3d's load balancer and a pod cannot hide
+  behind the NodePort; the agents' egress policy blocks the load balancer and the host port. An agent pod gets `401` without the password and `403` with it, so it can
   tell a right password from a wrong one, but cannot use the UI.
 - **Spend from the UI.** The Chat Playground uses the gateway's Anthropic key.
 - **Request log.** The SQLite database on the PVC holds LLM requests only; MCP calls are in `task logs:gateway`.
@@ -209,7 +211,7 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 22-24 | `task demo:db` | The server's user is a Vault `v-…` user with an expiry, can only read orders and update status, and Vault has rotated the bootstrap admin password |
 | 25 | `task demo:db-revoke` | Revoking the server's leases drops its user; the next tool call gets a new one |
 | 26-32 | `task demo:llm` | The LLM route: `401` without or with a bad JWT, `403` for reader and operator, no MCP tools for `role: llm`, a Haiku reply and `404` for any other model (skipped without a key), no key in any agent pod, the access log names agent, model and tokens, other Anthropic endpoints (models, batches, files) get `403` |
-| 33-36 | `task demo:gateway` | MCP calls show in the gateway log under their session with RBAC and guardrail; the UI needs its login, runs read-only and lists the Haiku model; an llm-agent run shows in analytics under its agent and session, with cost and its prompt; one port keeps UI and traffic apart (a JWT does not open the UI, the UI login does not open LLM or MCP, agent pods are refused by the UI) |
+| 33-36 | `task demo:gateway` | MCP calls show in the gateway log under their session with RBAC and guardrail; the UI needs its login, runs read-only and lists the Haiku model; an llm-agent run shows in analytics under its agent and session, with cost and its prompt; one port keeps UI and traffic apart (a JWT does not open the UI, the UI login does not open LLM or MCP, agent pods are refused by the UI, also through the NodePort, and cannot reach k3d's load balancer or the host port) |
 | 37-45 | `task demo:terraform` | `/mcp` gives the same tools, refusals and guardrail as `/orders/mcp`; `infra-agent` sees the 9 registry tools unprefixed and looks up a real provider version; readers see three lookups; each endpoint serves only its own server's tools; non-`hashicorp` providers are rejected; `401` without a JWT on every endpoint and no credential header reaches the Terraform server; agent pods cannot reach it directly; it negotiates MCP 2025-11-25 |
 
 `task test:e2e` runs all 45 (about 2.5 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
@@ -229,3 +231,6 @@ it is unsealed, and the gateway restarts until it can load Vault's JWKS (`gatewa
 ```bash
 task clean   # deletes the cluster and vault-init.json, keeps .env (asks first)
 ```
+
+If the cluster cannot be deleted (for example the container runtime is down), `task clean` stops and keeps
+`vault-init.json`, so Vault can still be unsealed.

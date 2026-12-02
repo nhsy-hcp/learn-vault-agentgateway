@@ -1,6 +1,8 @@
 # One port for everything: LLM (/v1/*), MCP (/mcp) and the admin UI (/ui, basic auth) on 13000. A NodePort
 # with a fixed number so k3d maps it to the laptop's 127.0.0.1:13000 (scripts/cluster-up.sh). The admin
 # port 15000 (/config_dump, /quitquitquit) is loopback-only in the pod and not in the Service.
+# externalTrafficPolicy Local: no SNAT, so a pod that uses the NodePort keeps its pod address (the UI's source
+# rule in config.yaml refuses it).
 apiVersion: v1
 kind: Service
 metadata:
@@ -8,6 +10,7 @@ metadata:
   namespace: gateway
 spec:
   type: NodePort
+  externalTrafficPolicy: Local
   selector: {app.kubernetes.io/name: agentgateway, app.kubernetes.io/component: proxy}
   ports:
     - {name: gateway, port: 13000, targetPort: 13000, nodePort: 30300}

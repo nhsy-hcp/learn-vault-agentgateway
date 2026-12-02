@@ -1,6 +1,6 @@
 # agentgateway's config file (standalone mode). The whole file goes through shell-style expansion at load
 # (`${VAR:-default}`), so never write a literal dollar sign here, not even in a comment. Changing it rolls
-# the pod (checksum annotation, scripts/deploy-gateway.sh).
+# the pod (checksum annotation, scripts/restart-gateway.sh).
 #
 # - Auth: Vault identity JWT only (strict; issuer Vault identity OIDC, audience mcp-gateway), on LLM and
 #   MCP. No API keys: the UI's Virtual API Keys are not enabled (no llm.policies.apiKey).
@@ -17,9 +17,9 @@
 # - One port, 13000: LLM (/v1/*), MCP (/orders/mcp, /terraform/mcp, /mcp) and the admin UI (/ui and its
 #   /api, basic auth, `task ui`).
 #   The UI and its Playgrounds are on the same origin as the gateway, so no CORS. The UI only answers the
-#   laptop: k3d's NodePort traffic reaches the pod from the node bridge 10.42.0.1 (single-node k3s), agent
-#   pods from their own addresses, so they cannot try the login. The admin port 127.0.0.1:15000 stays
-#   loopback-only.
+#   laptop: k3d's load balancer is outside the pod network 10.42.0.0/16 and the Service keeps its source
+#   address (externalTrafficPolicy: Local), while agent pods always come from 10.42.0.0/16 (their egress is
+#   cluster-only, k8s/agents/networkpolicy.yaml). The admin port 127.0.0.1:15000 stays loopback-only.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -69,7 +69,7 @@ data:
           mode: strict
         authorization:
           rules:
-            - require: 'source.address == "10.42.0.1"'
+            - require: '!source.address.startsWith("10.42.")'
     llm:
       gateways: default
       policies:

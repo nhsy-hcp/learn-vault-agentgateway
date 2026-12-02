@@ -120,7 +120,8 @@ tasks:
     desc: Delete the k3d cluster, Vault init data and temporary files (.env and your settings are kept)
     prompt: This deletes the cluster and vault-init.json (.env is kept). Continue?
     cmds:
-      - k3d cluster delete {{.cluster_name}} || true
+      # Exits 0 if the cluster does not exist. If the delete fails, stop: the keys are still needed
+      - k3d cluster delete {{.cluster_name}}
       - rm -f vault-init.json
       - rm -rf .tmp/* app/.pytest_cache app/.ruff_cache client/.pytest_cache client/.ruff_cache
 

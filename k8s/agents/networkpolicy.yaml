@@ -1,0 +1,14 @@
+# Egress from the agent pods: only to other pods (Vault, the gateway, DNS), nothing outside the cluster. Without
+# it a pod could reach the gateway through k3d's load balancer or the host port, and look like the laptop to the
+# UI's source rule (k8s/gateway/config.yaml). Which pods accept them is up to each namespace's ingress policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agents-egress
+  namespace: agents
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
