@@ -20,6 +20,7 @@ from typing import Any
 import anthropic
 import httpx
 
+from agent_client.log import log_event, log_token
 from agent_client.mint import mint
 from agent_client.session import SESSION_HEADER, session_id
 
@@ -78,13 +79,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("prompt", nargs="+")
     args = parser.parse_args(argv)
     session = session_id()
-    out: dict[str, Any] = {"agent": args.agent, "session": session}
+    who = {"agent": args.agent, "session": session}
+    out: dict[str, Any] = dict(who)
 
     try:
         token = mint(args.agent)
     except (FileNotFoundError, subprocess.CalledProcessError, httpx.HTTPError) as exc:
         print(json.dumps(out | {"error": f"token exchange failed: {exc}"}))
+        log_event("token_exchange_failed", **who, error=str(exc))
         return 3
+    log_token(token, **who)
 
     try:
         with make_client(token, session=session) as client:
@@ -92,11 +96,14 @@ def main(argv: list[str] | None = None) -> int:
     except anthropic.APIStatusError as exc:
         # 401: no or invalid JWT, 403: role is not llm (both from the gateway); others from upstream
         print(json.dumps(out | {"status": exc.status_code, "error": exc.message}))
+        log_event("llm_refused", **who, model=args.model, status=exc.status_code)
         return 2
     except anthropic.APIConnectionError as exc:
         print(json.dumps(out | {"error": f"gateway unreachable: {exc}"}))
+        log_event("llm_unreachable", **who, model=args.model, error=str(exc))
         return 2
     print(json.dumps(out))
+    log_event("llm_replied", **out)
     return 1 if out["stop_reason"] == "refusal" else 0
 
 

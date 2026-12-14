@@ -31,6 +31,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 
+from agent_client.log import log_event, log_token
 from agent_client.mint import mint
 from agent_client.session import SESSION_HEADER, session_id
 
@@ -128,32 +129,39 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     session = session_id()
     url = gateway_url(args.server)
+    who = {"agent": args.agent, "session": session}
 
     try:
         token = mint(args.agent)
     except (FileNotFoundError, subprocess.CalledProcessError, httpx.HTTPError) as exc:
         print(json.dumps({"agent": args.agent, "error": f"token exchange failed: {exc}"}))
+        log_event("token_exchange_failed", **who, error=str(exc))
         return 3
+    log_token(token, **who)
     if args.cmd == "list":
         version, names = asyncio.run(list_tools(token, args.mode, session, url=url))
+        log_event("tools_listed", **who, server=args.server, protocol=version, tools=names)
         print(
             json.dumps(
                 {"agent": args.agent, "session": session, "protocol": version, "tools": names}
             )
         )
         return 0
+    arguments = _parse_args(args.args)
+    request = who | {"server": args.server, "tool": args.tool, "arguments": arguments}
     try:
         result = asyncio.run(
             call_tool(
                 token,
                 args.tool,
-                _parse_args(args.args),
+                arguments,
                 args.mode,
                 session,
                 url=url,
             )
         )
     except MCPError as err:
+        log_event("tool_refused", **request, error=str(err))
         print(
             json.dumps(
                 {"agent": args.agent, "session": session, "tool": args.tool, "error": str(err)}
@@ -171,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         out["text"] = " ".join(getattr(c, "text", "") for c in result.content)
     print(json.dumps(out))
+    log_event("tool_error" if result.is_error else "tool_called", **(request | out))
     return 1 if result.is_error else 0
 
 

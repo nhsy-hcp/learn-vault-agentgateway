@@ -441,6 +441,11 @@ tasks:
     cmds:
       - kubectl logs -f -n gateway deploy/agentgateway
 
+  logs:agents:
+    desc: Follow the agent pods' JSON log (token exchanges, tool and LLM calls, refusals)
+    cmds:
+      - kubectl logs -f -n agents -l app.kubernetes.io/part-of=mcp-agents --tail=20 --max-log-requests=10
+
   logs:vault:
     desc: Follow Vault's audit and server log
     cmds:

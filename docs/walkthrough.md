@@ -180,6 +180,10 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
 
 - Gateway: `task logs:gateway` prints one JSON line per request with `agent`, `agent_role`, `session`,
   `mcp_method`, `mcp_tool` and `mcp_protocol`, and for LLM calls the `gen_ai.*` model and token fields and the cost.
+- Agents: `task logs:agents` prints one JSON line per step from the pods: `token_exchanged` (role, expiry), then
+  `tools_listed`, `tool_called`, `tool_refused`, `tool_error`, `llm_replied` or `llm_refused`, with the tool
+  result or Claude's reply but never a token. This is the agent's own account; the gateway log is the one based on
+  the verified JWT.
 - Admin UI: `task ui` (models, costs, sessions, logs, playgrounds, the live config under Raw Configuration).
 - Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
 - Vault: `task logs:vault` shows every Kubernetes login, token mint and database lease.

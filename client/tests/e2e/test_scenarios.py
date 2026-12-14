@@ -223,6 +223,13 @@ def test_pod_rbac_end_to_end():
     assert (rc, out["error"]) == (2, "unknown resource")
     rc, out = agent_cli("orders-agent", "call", "whoami")
     assert (rc, out["result"]["agent"], out["result"]["role"]) == (0, "orders-agent", "operator")
+    # The pod's own log (kubectl logs) records the same run
+    # By label: after a rollout, deploy/orders-agent may pick the old pod that is still terminating
+    label = "app.kubernetes.io/name=orders-agent"
+    logs = kubectl("logs", "-n", "agents", "-l", label, "--tail=50").stdout
+    events = [json.loads(ln) for ln in logs.splitlines() if out["session"] in ln]
+    assert [e["event"] for e in events] == ["token_exchanged", "tool_called"]
+    assert (events[0]["role"], events[1]["tool"]) == ("operator", "whoami")
 
 
 # --- bypass and audit ---------------------------------------------------------------------------

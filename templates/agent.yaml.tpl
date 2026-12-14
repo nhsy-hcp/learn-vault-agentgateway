@@ -35,6 +35,8 @@ spec:
           env:
             - {name: AGENT, value: "${AGENT}"}
             - {name: SA_TOKEN_FILE, value: /var/run/secrets/vault/token}
+            # The CLIs run through kubectl exec; their event lines go to PID 1's stdout, i.e. kubectl logs
+            - {name: AGENT_LOG_FILE, value: /proc/1/fd/1}
             - {name: LAB_VAULT_ADDR, value: "http://vault.vault.svc.cluster.local:8200"}
             # agentgateway base URL: MCP (agent-client adds /orders/mcp, /terraform/mcp or /mcp) and LLM (agent-llm; it adds the Anthropic key, the pod sends
             # only its JWT)
