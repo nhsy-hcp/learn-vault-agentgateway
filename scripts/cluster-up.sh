@@ -8,7 +8,7 @@ CLUSTER_NAME="${1:?Usage: cluster-up.sh <cluster-name> <k3s-image>}"
 K3S_IMAGE="${2:?Usage: cluster-up.sh <cluster-name> <k3s-image>}"
 
 cluster_exists() {
-  k3d cluster list --no-headers 2>/dev/null | awk '{print $1}' | grep -qx "${CLUSTER_NAME}"
+  grep -qx "${CLUSTER_NAME}" < <(k3d cluster list --no-headers 2>/dev/null | awk '{print $1}')
 }
 
 if cluster_exists; then

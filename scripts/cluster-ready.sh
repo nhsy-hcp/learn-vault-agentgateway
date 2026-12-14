@@ -11,7 +11,7 @@ DELAY=5
 echo "Waiting for k3d cluster '${CLUSTER_NAME}' to be reachable..."
 node_ready=false
 for i in $(seq 1 "${ATTEMPTS}"); do
-  if k3d cluster list --no-headers 2>/dev/null | awk '{print $1}' | grep -qx "${CLUSTER_NAME}"; then
+  if grep -qx "${CLUSTER_NAME}" < <(k3d cluster list --no-headers 2>/dev/null | awk '{print $1}'); then
     echo "Cluster found. Waiting for node to be Ready..."
     if kubectl wait node --all --for=condition=Ready --timeout=90s 2>/dev/null; then
       echo "Node is Ready."

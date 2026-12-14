@@ -26,7 +26,7 @@ if [ -f "${INIT_FILE}" ] || [ "${initialized}" = "true" ]; then
     exit 1
   fi
   read -r -p "Overwrite ${INIT_FILE} and initialise again? (y/N): " reply
-  if ! echo "${reply}" | grep -qi '^y$'; then
+  if ! grep -qi '^y$' <<< "${reply}"; then
     echo "Initialisation cancelled."
     exit 1
   fi
