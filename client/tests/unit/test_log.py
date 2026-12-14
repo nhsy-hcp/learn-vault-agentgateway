@@ -55,6 +55,20 @@ def test_refused_tool_is_logged(monkeypatch, events):
     assert events()[-1]["error"] == "unknown resource"
 
 
+@pytest.mark.parametrize("command", [["list"], ["call", "whoami"]])
+def test_crash_is_logged_and_still_raised(monkeypatch, events, command):
+    async def unreachable(*args, **kwargs):
+        raise ExceptionGroup("task group", [ConnectionError("gateway down")])
+
+    monkeypatch.setattr(c, "mint", lambda agent: _jwt(role="reader"))
+    monkeypatch.setattr(c, "list_tools", unreachable)
+    monkeypatch.setattr(c, "call_tool", unreachable)
+    with pytest.raises(ExceptionGroup):
+        c.main(command)
+    assert events()[-1]["event"] == "call_failed"
+    assert events()[-1]["error"] == "ConnectionError: gateway down"
+
+
 def test_llm_reply_is_logged(monkeypatch, events):
     reply = {
         "model": "claude-haiku-5-5",

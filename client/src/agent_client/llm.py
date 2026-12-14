@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
     except anthropic.APIStatusError as exc:
         # 401: no or invalid JWT, 403: role is not llm (both from the gateway); others from upstream
         print(json.dumps(out | {"status": exc.status_code, "error": exc.message}))
-        log_event("llm_refused", **who, model=args.model, status=exc.status_code)
+        log_event("llm_refused", **who, model=args.model, status=exc.status_code, error=exc.message)
         return 2
     except anthropic.APIConnectionError as exc:
         print(json.dumps(out | {"error": f"gateway unreachable: {exc}"}))

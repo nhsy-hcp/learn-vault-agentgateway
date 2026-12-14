@@ -226,8 +226,12 @@ def test_pod_rbac_end_to_end():
     # The pod's own log (kubectl logs) records the same run
     # By label: after a rollout, deploy/orders-agent may pick the old pod that is still terminating
     label = "app.kubernetes.io/name=orders-agent"
-    logs = kubectl("logs", "-n", "agents", "-l", label, "--tail=50").stdout
-    events = [json.loads(ln) for ln in logs.splitlines() if out["session"] in ln]
+    for _ in range(5):  # the container runtime writes the log file asynchronously
+        logs = kubectl("logs", "-n", "agents", "-l", label, "--tail=50").stdout
+        events = [json.loads(ln) for ln in logs.splitlines() if out["session"] in ln]
+        if len(events) == 2:
+            break
+        time.sleep(1)
     assert [e["event"] for e in events] == ["token_exchanged", "tool_called"]
     assert (events[0]["role"], events[1]["tool"]) == ("operator", "whoami")
 

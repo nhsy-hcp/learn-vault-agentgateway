@@ -111,6 +111,13 @@ def _parse_args(pairs: list[str]) -> dict[str, Any]:
     return out
 
 
+def _cause(exc: BaseException) -> str:
+    """The first real error inside the SDK's nested task-group exception groups."""
+    while isinstance(exc, BaseExceptionGroup):
+        exc = exc.exceptions[0]
+    return f"{type(exc).__name__}: {exc}"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--agent", default=os.environ.get("AGENT", "reporting-agent"))
@@ -139,7 +146,11 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     log_token(token, **who)
     if args.cmd == "list":
-        version, names = asyncio.run(list_tools(token, args.mode, session, url=url))
+        try:
+            version, names = asyncio.run(list_tools(token, args.mode, session, url=url))
+        except Exception as exc:
+            log_event("call_failed", **who, server=args.server, error=_cause(exc))
+            raise
         log_event("tools_listed", **who, server=args.server, protocol=version, tools=names)
         print(
             json.dumps(
@@ -168,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 2
+    except Exception as exc:
+        log_event("call_failed", **request, error=_cause(exc))
+        raise
     out: dict[str, Any] = {
         "agent": args.agent,
         "session": session,
