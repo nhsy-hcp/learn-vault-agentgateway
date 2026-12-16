@@ -61,7 +61,7 @@ def kubectl(*args: str, check: bool = True, timeout: int = 120) -> subprocess.Co
 
 
 def agent_cli(agent: str, *args: str) -> tuple[int, dict]:
-    """Run agent-client inside the agent's pod (it holds only its projected SA token)."""
+    """Run agent-client inside the agent's pod (it holds its projected SA token and the sidecar-rendered JWT)."""
     out = kubectl(
         "exec", "-n", "agents", f"deploy/{agent}", "--", "agent-client", *args, check=False
     )

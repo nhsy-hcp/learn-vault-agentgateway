@@ -92,7 +92,7 @@ def server_ns(title: str) -> Cluster:
 
 
 def client_ns(title: str) -> Cluster:
-    """Agent namespace (holds only a projected ServiceAccount token)."""
+    """Agent namespace (each pod holds a projected ServiceAccount token and a sidecar-rendered JWT)."""
     return group(title, BLUE, BLUE_FILL)
 
 

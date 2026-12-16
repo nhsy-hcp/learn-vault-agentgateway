@@ -267,7 +267,7 @@ def test_exchange_sidecar_jwt_in_pod():
 
 
 def test_pod_rbac_end_to_end():
-    """S18: the same RBAC from inside the agent pods, each holding only its SA token."""
+    """S18: the same RBAC from inside the agent pods, each holding its SA token and sidecar JWT."""
     rc, out = agent_cli("reporting-agent", "list")
     assert (rc, out["protocol"], set(out["tools"])) == (0, MODERN, READ_TOOLS)
     rc, out = agent_cli("reporting-agent", "call", "cancel_order", "order_id=1")

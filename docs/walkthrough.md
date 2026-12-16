@@ -64,10 +64,10 @@ the JWT at each login and at least every 10 minutes. The JWT has no Vault lease,
 the interval (`template-static-secret-render-interval`, re-read after 8.5-9.5 minutes with jitter) keeps more than 5
 minutes on the 15-minute token in the file.
 
-The CLIs (`agent-client`, `agent-llm`) read that file (`JWT_FILE`). If it is missing, belongs to another agent or has
-less than 30 s left, they exchange the SA token themselves as before (`client/src/agent_client/mint.py`); the pod log
-records which (`token_source`: `file` or `vault`). On the laptop, `task token` and the tokens the e2e tests mint
-themselves always come from that exchange, with `kubectl create token`.
+The CLIs (`agent-client`, `agent-llm`) read that file (`JWT_FILE`). If it is missing, belongs to another agent, has
+less than 30 s left or another OIDC role is asked for, they exchange the SA token themselves as before
+(`client/src/agent_client/mint.py`); the pod log records which (`token_source`: `file` or `vault`). On the laptop,
+`task token` and the tokens the e2e tests mint themselves always come from that exchange, with `kubectl create token`.
 
 ```bash
 kubectl logs -n agents deploy/orders-agent -c vault-agent   # a login about every 43 min, one "rendered" line per re-read
@@ -214,7 +214,7 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
 - Admin UI: `task ui` (models, costs, sessions, logs, playgrounds, the live config under Raw Configuration).
 - Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
 - Vault: `task logs:vault` shows every Kubernetes login, token mint and database lease. Agent CLI calls add none
-  while the sidecar's JWT is fresh; each sidecar reads a new JWT at least every 9 minutes or so and logs in again
+  while the sidecar's JWT is fresh; each sidecar reads a new JWT at least every 10 minutes and logs in again
   about every 43 minutes.
 - Database: `task db:users`.
 
