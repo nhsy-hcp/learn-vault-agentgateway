@@ -87,7 +87,7 @@ def group(title: str, colour: str = ORANGE, fill: str = ORANGE_FILL) -> Cluster:
 
 
 def server_ns(title: str) -> Cluster:
-    """MCP server namespace (holds no credential, re-verifies the forwarded JWT)."""
+    """MCP server namespace (no static credential)."""
     return group(title, ORANGE, ORANGE_FILL)
 
 

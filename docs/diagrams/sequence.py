@@ -1,4 +1,4 @@
-"""Mermaid-style sequence diagrams rendered with matplotlib (shared by token_flow and dynamic_db)."""
+"""Mermaid-style sequence diagrams rendered with matplotlib (shared by the flow diagrams)."""
 
 from pathlib import Path
 

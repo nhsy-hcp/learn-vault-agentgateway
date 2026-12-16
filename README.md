@@ -4,7 +4,7 @@ AI agents on k3d call two MCP servers, an orders server and HashiCorp's Terrafor
 [agentgateway](https://agentgateway.dev) without holding any static secret. Each server has its own endpoint
 (`/orders/mcp`, `/terraform/mcp`) with its own RBAC and guardrail. In each agent pod a Vault Agent sidecar exchanges
 the pod's Kubernetes ServiceAccount token for a short-lived Vault identity JWT; agentgateway checks that JWT, filters
-and refuses tools per role, and applies a guardrail. The same gateway carries a third agent's Claude Haiku calls:
+and refuses tools per role, and applies a guardrail. The same gateway carries another agent's Claude Haiku calls:
 agents send only their JWT, and the gateway adds the Anthropic API key. agentgateway runs in standalone mode
 (configured by its own file), so its full admin UI works: models, costs per agent and session, logs and the chat and
 MCP playgrounds (`task ui`). The orders MCP server queries PostgreSQL with its own dynamic Vault database user; the

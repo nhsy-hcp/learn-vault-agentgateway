@@ -36,7 +36,7 @@ spec:
         vault.hashicorp.com/agent-inject-template-jwt: |
           {{- with secret "identity/oidc/token/mcp-gateway" }}{{ .Data.token }}{{ end -}}
         # The JWT (15 min) has no lease, so Agent re-reads it on a timer (default 5m). Every 10 minutes
-        # (with jitter, after 8.5-9.5) keeps over 5 minutes on the token in the file and the audit log quiet
+        # (with jitter, after about 9) keeps over 5 minutes on the token in the file and the audit log quiet
         vault.hashicorp.com/template-static-secret-render-interval: "10m"
     spec:
       serviceAccountName: ${AGENT}

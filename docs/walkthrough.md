@@ -61,7 +61,7 @@ from `identity/oidc/token/mcp-gateway` to `/vault/secrets/jwt` (an in-memory vol
 sidecar then logs in itself and gets a 1-hour Vault token (policy `mcp-agent`), which it cannot extend past the hour:
 after about 43 minutes it renews it once, gets only the remaining time and logs in again straight away. It re-reads
 the JWT at each login and at least every 10 minutes. The JWT has no Vault lease, so Agent cannot tell when it expires:
-the interval (`template-static-secret-render-interval`, re-read after 8.5-9.5 minutes with jitter) keeps more than 5
+the interval (`template-static-secret-render-interval`, re-read after about 9 minutes with jitter) keeps more than 5
 minutes on the 15-minute token in the file.
 
 The CLIs (`agent-client`, `agent-llm`) read that file (`JWT_FILE`). If it is missing, belongs to another agent, has
@@ -237,10 +237,10 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 5 | `task demo:expiry` | A 5 s token is refused once `exp` plus the gateway's 60 s clock skew has passed (about 1 min) |
 | 8 | `task demo:revoke` | A deleted pod's SA token can no longer log in to Vault |
 | 9-13, 17, 18 | `task demo:rbac` | Readers see three tools; `cancel_order` gives HTTP 400 / `-32602`; a spoofed `Mcp-Name` header is not executed; operators cancel and PostgreSQL records who; the same from inside the pods, which hold only the Vault-audience token and the JWT their sidecar renders from it |
-| 14 | `task demo:guardrail` | `list_orders` with `limit` over 50 returns `isError: true` for every role |
+| 14, 42 | `task demo:guardrail` | `list_orders` with `limit` over 50 returns `isError: true` for every role; so does a non-hashicorp Terraform provider |
 | 15, 16 | `task demo:protocol` | The SDK settles on 2026-07-28; a legacy handshake client gets the same RBAC |
-| 19, 20 | `task demo:bypass` | Calling the server directly: `401` without a JWT, refused by NetworkPolicy from the agents namespace |
-| 21 | `task demo:audit` | The access-log line names agent, role, tool and protocol |
+| 19, 20, 44 | `task demo:bypass` | Calling the servers directly: `401` without a JWT, refused by NetworkPolicy from the agents namespace |
+| 21, 31 | `task demo:audit` | The access-log line names agent, role, tool and protocol (and the model for an LLM call) |
 | 22-24 | `task demo:db` | The server's user is a Vault `v-…` user with an expiry, can only read orders and update status, and Vault has rotated the bootstrap admin password |
 | 25 | `task demo:db-revoke` | Revoking the server's leases drops its user; the next tool call gets a new one |
 | 26-32 | `task demo:llm` | The LLM route: `401` without or with a bad JWT, `403` for reader and operator, no MCP tools for `role: llm`, a Haiku reply and `404` for any other model (skipped without a key), no key in any agent pod, the access log names agent, model and tokens, other Anthropic endpoints (models, batches, files) get `403` |

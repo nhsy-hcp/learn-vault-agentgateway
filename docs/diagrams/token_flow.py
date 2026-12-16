@@ -53,7 +53,7 @@ PHASES = [
                 "gw",
                 "server/discover, tools/list, tools/call + Bearer JWT",
             ),
-            ("call", "gw", "vault", "JWKS (cached)"),
+            ("call", "gw", "vault", "JWKS (loaded at start-up)"),
             ("note", "gw", "iss, aud, exp, signature;\ntool RBAC, guardrail"),
         ],
     ),

@@ -247,7 +247,7 @@ def test_exchange_sidecar_jwt_in_pod():
         "reporting-agent",
         "reader",
     )
-    # Valid for 15 min, re-rendered every 10 (after 8.5-9.5 with jitter). Less left means the sidecar
+    # Valid for 15 min, re-rendered every 10 (after about 9 with jitter). Less left means the sidecar
     # missed a render, e.g. right after the laptop slept; it catches up at its next timer.
     assert claims["exp"] - time.time() > 240, "sidecar JWT is stale"
     assert rpc(token.stdout.strip(), "server/discover").status_code == 200
@@ -529,7 +529,7 @@ def llm_post(base: str, token: str | None, body: dict | None = None) -> httpx.Re
 
 
 def agent_cli_llm(agent: str, *prompt: str, session: str | None = None) -> tuple[int, dict]:
-    """Run agent-llm inside the agent's pod (it holds only its projected SA token)."""
+    """Run agent-llm inside the agent's pod (it holds its projected SA token and the sidecar-rendered JWT)."""
     env = ["env", f"AGENT_SESSION_ID={session}"] if session else []
     out = kubectl(
         "exec", "-n", "agents", f"deploy/{agent}", "--", *env, "agent-llm", "--agent", agent,

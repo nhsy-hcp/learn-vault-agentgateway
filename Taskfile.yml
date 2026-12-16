@@ -1,6 +1,6 @@
 version: '3'
 
-# agentgateway (standalone mode) in front of an MCP server and Claude, enforcing JWT auth, per-tool RBAC and
+# agentgateway (standalone mode) in front of two MCP servers and Claude, enforcing JWT auth, per-tool RBAC and
 # a guardrail with JWTs minted by Vault identity OIDC, on k3d. Walkthrough: docs/walkthrough.md
 
 vars:
@@ -259,7 +259,7 @@ tasks:
       - kubectl exec deploy/postgres -n postgres -- psql -U postgres -d orders -c "SELECT * FROM orders.items ORDER BY id"
 
   token:
-    desc: "Exchange an agent's SA token for a Vault JWT and print its claims (AGENT=reporting-agent|orders-agent, ROLE=mcp-gateway)"
+    desc: "Exchange an agent's SA token for a Vault JWT and print its claims (AGENT=reporting-agent|orders-agent|infra-agent|llm-agent, ROLE=mcp-gateway)"
     cmds:
       - >-
         uv run --frozen --project client python -m agent_client.mint
@@ -374,7 +374,7 @@ tasks:
         vars: {K: "rbac or test_pod_"}
 
   demo:guardrail:
-    desc: Scenario 14 - bulk export (list_orders limit > 50) is rejected by the guardrail, for every role
+    desc: Scenarios 14, 42 - bulk export (list_orders limit > 50) is rejected by the guardrail for every role; non-hashicorp Terraform providers too
     cmds:
       - task: demo:run
         vars: {K: "guardrail"}
@@ -386,7 +386,7 @@ tasks:
         vars: {K: "negotiation"}
 
   demo:bypass:
-    desc: Scenarios 19, 20 - the MCP server needs a JWT and is unreachable from the agents namespace
+    desc: Scenarios 19, 20, 44 - the MCP servers need a JWT and are unreachable from the agents namespace
     cmds:
       - task: demo:run
         vars: {K: "bypass"}
@@ -404,7 +404,7 @@ tasks:
         vars: {K: "db_revoke"}
 
   demo:audit:
-    desc: Scenario 21 - the gateway access log names agent, role, tool and protocol
+    desc: Scenarios 21, 31 - the gateway access log names agent, role, tool and protocol (and model for LLM calls)
     cmds:
       - task: demo:run
         vars: {K: "access_log"}

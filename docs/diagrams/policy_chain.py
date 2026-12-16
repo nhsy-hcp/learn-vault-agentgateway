@@ -23,7 +23,7 @@ PHASES = [
                 "gw",
                 "POST /orders/mcp, Bearer JWT, Mcp-Method, Mcp-Name",
             ),
-            ("call", "gw", "vault", "JWKS (cached 5 min)"),
+            ("call", "gw", "vault", "JWKS (loaded at start-up)"),
             ("note", "gw", "iss, aud mcp-gateway,\nexp, signature"),
             ("reply", "gw", "agent", "401 if missing, forged, expired or wrong aud"),
         ],
