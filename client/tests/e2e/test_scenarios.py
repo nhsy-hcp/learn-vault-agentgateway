@@ -285,7 +285,8 @@ def test_pod_rbac_end_to_end():
         time.sleep(1)
     assert [e["event"] for e in events] == ["token_exchanged", "tool_called"]
     assert (events[0]["role"], events[1]["tool"]) == ("operator", "whoami")
-    assert events[0]["token_source"] == "file"  # the sidecar's JWT, not a fresh exchange
+    # the sidecar's JWT, not a fresh exchange
+    assert events[0]["token_source"] == "file", "sidecar JWT stale or missing; see troubleshooting"
 
 
 # --- bypass and audit ---------------------------------------------------------------------------
