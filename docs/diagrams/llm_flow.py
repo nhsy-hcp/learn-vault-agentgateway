@@ -16,11 +16,21 @@ ICONS = {"app": Pod, "vault": Vault, "gw": Pod, "api": Internet}
 
 PHASES = [
     (
-        "1. Pod exchanges its ServiceAccount token for a JWT",
+        "1. The Vault Agent sidecar exchanges the pod's ServiceAccount token for a JWT",
         [
-            ("call", "app", "vault", "POST auth/kubernetes/login (role = llm-agent)"),
-            ("call", "app", "vault", "GET identity/oidc/token/mcp-gateway"),
-            ("reply", "vault", "app", "JWT: agent = llm-agent, role = llm, 5 min"),
+            (
+                "call",
+                "app",
+                "vault",
+                "sidecar: POST auth/kubernetes/login (role = llm-agent)",
+            ),
+            ("call", "app", "vault", "sidecar: GET identity/oidc/token/mcp-gateway"),
+            (
+                "reply",
+                "vault",
+                "app",
+                "JWT: agent = llm-agent, role = llm, 15 min\n-> /vault/secrets/jwt",
+            ),
         ],
     ),
     (

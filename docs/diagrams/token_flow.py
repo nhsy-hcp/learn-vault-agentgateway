@@ -1,4 +1,4 @@
-"""Agent token exchange and MCP call as a sequence diagram (docs/walkthrough.md)."""
+"""Agent token (via the pod's Vault Agent sidecar) and MCP call as a sequence diagram (docs/walkthrough.md)."""
 
 from diagrams.k8s.compute import Pod
 from diagrams.k8s.controlplane import APIServer
@@ -7,6 +7,7 @@ from sequence import render
 
 ACTORS = {
     "app": "Agent pod",
+    "side": "Vault Agent sidecar",
     "k8s": "Kubernetes API",
     "vault": "Vault",
     "gw": "agentgateway",
@@ -16,6 +17,7 @@ ACTORS = {
 # Official icons bundled with the diagrams library
 ICONS = {
     "app": Pod,
+    "side": Vault,
     "k8s": APIServer,
     "vault": Vault,
     "gw": Pod,
@@ -24,15 +26,16 @@ ICONS = {
 
 PHASES = [
     (
-        "1. Pod exchanges its ServiceAccount token at Vault",
+        "1. The sidecar exchanges the pod's ServiceAccount token at Vault",
         [
-            ("note", "app", "Read projected SA token\n(aud = vault, 10 min)"),
-            ("call", "app", "vault", "POST auth/kubernetes/login (role = agent)"),
+            ("note", "side", "Read projected SA token\n(aud = vault, 10 min)"),
+            ("call", "side", "vault", "POST auth/kubernetes/login (role = agent)"),
             ("call", "vault", "k8s", "TokenReview"),
             ("reply", "k8s", "vault", "valid, agents/<sa>, pod alive"),
-            ("call", "app", "vault", "GET identity/oidc/token/mcp-gateway"),
+            ("call", "side", "vault", "GET identity/oidc/token/mcp-gateway"),
             ("note", "vault", "Entity metadata role\n+ alias namespace"),
-            ("reply", "vault", "app", "JWT: agent, role, aud mcp-gateway, 5 min"),
+            ("reply", "vault", "side", "JWT: agent, role, aud mcp-gateway, 15 min"),
+            ("reply", "side", "app", "/vault/secrets/jwt (re-read every 10 min)"),
         ],
     ),
     (

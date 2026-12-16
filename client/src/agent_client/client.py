@@ -1,4 +1,4 @@
-"""Call MCP tools through agentgateway as an agent, with a freshly minted Vault JWT.
+"""Call MCP tools through agentgateway as an agent, with its Vault JWT (sidecar file or a fresh exchange).
 
 Defaults to MCP 2026-07-28 (`mode=auto`: `server/discover`, stateless per-request envelope);
 `--mode legacy` forces the 2025-11-25 initialize handshake to show version negotiation.
@@ -32,7 +32,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 
 from agent_client.log import log_event, log_token
-from agent_client.mint import mint
+from agent_client.mint import agent_token
 from agent_client.session import SESSION_HEADER, session_id
 
 DEFAULT_GATEWAY_URL = "http://localhost:13000"  # k3d maps agentgateway to the laptop
@@ -139,12 +139,12 @@ def main(argv: list[str] | None = None) -> int:
     who = {"agent": args.agent, "session": session}
 
     try:
-        token = mint(args.agent)
+        token, source = agent_token(args.agent)
     except (FileNotFoundError, subprocess.CalledProcessError, httpx.HTTPError) as exc:
         print(json.dumps({"agent": args.agent, "error": f"token exchange failed: {exc}"}))
         log_event("token_exchange_failed", **who, error=str(exc))
         return 3
-    log_token(token, **who)
+    log_token(token, source, **who)
     if args.cmd == "list":
         try:
             version, names = asyncio.run(list_tools(token, args.mode, session, url=url))

@@ -68,7 +68,7 @@ def agent_cli(agent: str, *args: str) -> tuple[int, dict]:
     return out.returncode, json.loads(out.stdout.strip().splitlines()[-1])
 
 
-# Function-scoped: a JWT lives 5 minutes and a full run can take longer; minting is cheap
+# Function-scoped: each scenario gets a fresh JWT whatever the run's length; minting is cheap
 @pytest.fixture
 def reporting_token() -> str:
     return mint("reporting-agent")

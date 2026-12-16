@@ -28,7 +28,7 @@ def _call(monkeypatch, outcome):
             raise outcome
         return outcome
 
-    monkeypatch.setattr(c, "mint", lambda agent: _jwt(role="operator", exp=123))
+    monkeypatch.setattr(c, "agent_token", lambda agent: (_jwt(role="operator", exp=123), "vault"))
     monkeypatch.setattr(c, "call_tool", fake_call)
     return c.main(["--agent", "orders-agent", "call", "get_order", "order_id=1"])
 
@@ -38,6 +38,7 @@ def test_tool_call_is_logged_with_result_but_no_token(monkeypatch, events):
     assert _call(monkeypatch, ok) == 0
     token, call = events()
     assert (token["event"], token["role"], token["exp"]) == ("token_exchanged", "operator", 123)
+    assert token["token_source"] == "vault"
     assert (call["event"], call["agent"], call["tool"]) == (
         "tool_called",
         "orders-agent",
@@ -60,7 +61,7 @@ def test_crash_is_logged_and_still_raised(monkeypatch, events, command):
     async def unreachable(*args, **kwargs):
         raise ExceptionGroup("task group", [ConnectionError("gateway down")])
 
-    monkeypatch.setattr(c, "mint", lambda agent: _jwt(role="reader"))
+    monkeypatch.setattr(c, "agent_token", lambda agent: (_jwt(role="reader"), "vault"))
     monkeypatch.setattr(c, "list_tools", unreachable)
     monkeypatch.setattr(c, "call_tool", unreachable)
     with pytest.raises(ExceptionGroup):
@@ -76,7 +77,7 @@ def test_llm_reply_is_logged(monkeypatch, events):
         "text": "Hello",
         "usage": {"input_tokens": 1, "output_tokens": 2},
     }
-    monkeypatch.setattr(llm, "mint", lambda agent: _jwt(role="llm"))
+    monkeypatch.setattr(llm, "agent_token", lambda agent: (_jwt(role="llm"), "vault"))
     monkeypatch.setattr(llm, "ask", lambda *args: reply)
     assert llm.main(["hi"]) == 0
     assert events()[-1]["event"] == "llm_replied"

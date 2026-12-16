@@ -1,4 +1,4 @@
-"""End-to-end scenarios S1-S45 on the running lab; `task demo:<group>` runs one group verbosely."""
+"""End-to-end scenarios S1-S46 on the running lab; `task demo:<group>` runs one group verbosely."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def test_exchange_claims(reporting_token):
         "reader",
         "agents",
     )
-    assert claims["exp"] - claims["iat"] == 300
+    assert claims["exp"] - claims["iat"] == 900
 
 
 def test_audience_wrong_aud_401():
@@ -210,9 +210,60 @@ def test_negotiation_legacy_handshake_still_enforced(reporting_token):
 
 
 def test_pod_agents_hold_only_vault_audience_token():
-    """S17: agent pods mount only the aud=vault projected token, no API-server token."""
+    """S17: agent pods mount only the aud=vault projected token, no API-server token, plus the JWT
+    their Vault Agent sidecar renders."""
     out = kubectl("exec", "-n", "agents", "deploy/orders-agent", "--", "ls", "/var/run/secrets")
     assert out.stdout.split() == ["vault"]  # no kubernetes.io API token mounted
+    out = kubectl("exec", "-n", "agents", "deploy/orders-agent", "--", "ls", "/vault/secrets")
+    assert out.stdout.split() == ["jwt"]
+
+
+def live_pod(agent: str) -> dict:
+    """The agent's running pod that is not terminating (one may linger after a rollout)."""
+    pods = json.loads(
+        kubectl(
+            "get", "pod", "-n", "agents", "-l", f"app.kubernetes.io/name={agent}", "-o", "json"
+        ).stdout
+    )["items"]
+    live = [
+        p
+        for p in pods
+        if "deletionTimestamp" not in p["metadata"] and p["status"].get("phase") == "Running"
+    ]
+    assert live, f"no running {agent} pod"
+    return live[0]
+
+
+def test_exchange_sidecar_jwt_in_pod():
+    """S46: the Vault Agent sidecar keeps the pod's gateway JWT in /vault/secrets/jwt; the gateway
+    accepts it and the pod's CLI uses it instead of exchanging its SA token itself."""
+    pod = live_pod("reporting-agent")
+    name = pod["metadata"]["name"]
+    assert [c["name"] for c in pod["spec"]["containers"]] == ["agent", "vault-agent"]
+    token = kubectl("exec", "-n", "agents", name, "-c", "agent", "--", "cat", "/vault/secrets/jwt")
+    claims = decode_claims(token.stdout.strip())
+    assert (claims["aud"], claims["agent"], claims["role"]) == (
+        "mcp-gateway",
+        "reporting-agent",
+        "reader",
+    )
+    # Valid for 15 min, re-rendered every 10 (after 8.5-9.5 with jitter). Less left means the sidecar
+    # missed a render, e.g. right after the laptop slept; it catches up at its next timer.
+    assert claims["exp"] - time.time() > 240, "sidecar JWT is stale"
+    assert rpc(token.stdout.strip(), "server/discover").status_code == 200
+    run = kubectl(
+        "exec", "-n", "agents", name, "-c", "agent", "--", "agent-client", "call", "whoami"
+    )
+    out = json.loads(run.stdout.strip().splitlines()[-1])
+    assert out["result"]["agent"] == "reporting-agent"
+    for _ in range(5):  # the container runtime writes the log file asynchronously
+        logs = kubectl("logs", "-n", "agents", name, "-c", "agent", "--tail=50").stdout
+        events = [json.loads(ln) for ln in logs.splitlines() if out["session"] in ln]
+        if events:
+            break
+        time.sleep(1)
+    assert events[0]["event"] == "token_exchanged"
+    assert events[0]["token_source"] == "file"
 
 
 def test_pod_rbac_end_to_end():
@@ -234,6 +285,7 @@ def test_pod_rbac_end_to_end():
         time.sleep(1)
     assert [e["event"] for e in events] == ["token_exchanged", "tool_called"]
     assert (events[0]["role"], events[1]["tool"]) == ("operator", "whoami")
+    assert events[0]["token_source"] == "file"  # the sidecar's JWT, not a fresh exchange
 
 
 # --- bypass and audit ---------------------------------------------------------------------------

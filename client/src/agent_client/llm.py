@@ -1,6 +1,6 @@
 """Ask Claude Haiku through agentgateway's LLM route, authenticated only by the agent's Vault JWT.
 
-The agent never holds an Anthropic API key: it sends its 5-minute Vault JWT as `Authorization:
+The agent never holds an Anthropic API key: it sends its 15-minute Vault JWT as `Authorization:
 Bearer`, the gateway checks it (role=llm), removes it and adds the key from a gateway-only Secret.
 
 Examples:
@@ -21,7 +21,7 @@ import anthropic
 import httpx
 
 from agent_client.log import log_event, log_token
-from agent_client.mint import mint
+from agent_client.mint import agent_token
 from agent_client.session import SESSION_HEADER, session_id
 
 DEFAULT_BASE_URL = "http://127.0.0.1:13000"  # agentgateway (k3d maps it to the laptop)
@@ -83,12 +83,12 @@ def main(argv: list[str] | None = None) -> int:
     out: dict[str, Any] = dict(who)
 
     try:
-        token = mint(args.agent)
+        token, source = agent_token(args.agent)
     except (FileNotFoundError, subprocess.CalledProcessError, httpx.HTTPError) as exc:
         print(json.dumps(out | {"error": f"token exchange failed: {exc}"}))
         log_event("token_exchange_failed", **who, error=str(exc))
         return 3
-    log_token(token, **who)
+    log_token(token, source, **who)
 
     try:
         with make_client(token, session=session) as client:

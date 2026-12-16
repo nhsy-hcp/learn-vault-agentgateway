@@ -1,8 +1,8 @@
 #!/bin/bash
-# Quick health check of the running lab: unauthenticated requests are refused on every MCP endpoint, agent
-# pods can exchange their ServiceAccount token and list their tools through agentgateway (orders and
-# Terraform, plus one public-registry call), the LLM route refuses a non-llm role (no
-# Anthropic call is made, so no key is needed), and the admin UI needs its login. Safe to re-run.
+# Quick health check of the running lab: unauthenticated requests are refused on every MCP endpoint, each agent
+# pod has its Vault Agent sidecar and a rendered gateway JWT, agent pods list their tools through agentgateway
+# (orders and Terraform, plus one public-registry call), the LLM route refuses a non-llm role (no Anthropic
+# call is made, so no key is needed), and the admin UI needs its login. Safe to re-run.
 #
 # Usage: scripts/verify.sh
 set -euo pipefail
@@ -29,6 +29,27 @@ for path in /orders/mcp /mcp /terraform/mcp; do
   if [ "${code}" = "401" ]; then log "ok    MCP ${path} without a token -> 401"
   else err "MCP ${path} without a token -> ${code:-none} (want 401)"; fail=1; fi
 done
+
+# Each agent pod has its Vault Agent sidecar and a rendered gateway JWT (the injector's webhook ignores
+# failures, so a pod created while it was down would silently have neither). After a restart the init
+# containers wait for the unseal, hence the rollout wait; a pod still terminating after a rollout is skipped.
+while read -r agent _; do
+  [ -n "${agent}" ] || continue
+  kubectl rollout status "deploy/${agent}" -n "${AGENTS_NS}" --timeout=3m </dev/null >/dev/null || true
+  pod="$(kubectl get pod -n "${AGENTS_NS}" -l "app.kubernetes.io/name=${agent}" -o json </dev/null \
+    | jq -r '[.items[] | select(.metadata.deletionTimestamp == null and .status.phase == "Running")][0]
+      | if . then .metadata.name + " " + ([.spec.containers[].name] | join(",")) else "" end' || true)"
+  containers="${pod#* }"; pod="${pod%% *}"
+  if [ -z "${pod}" ]; then
+    err "${agent}: no running pod"; fail=1
+  elif [ "${containers}" != "agent,vault-agent" ]; then
+    err "${agent} pod ${pod}: containers ${containers} (want agent,vault-agent: was the injector up?)"; fail=1
+  elif ! kubectl exec -n "${AGENTS_NS}" "${pod}" -c agent -- test -s /vault/secrets/jwt </dev/null; then
+    err "${agent} pod ${pod}: /vault/secrets/jwt missing or empty"; fail=1
+  else
+    log "ok    ${agent} pod: Vault Agent sidecar, /vault/secrets/jwt rendered"
+  fi
+done < <(grep -v '^#' vault/agents.txt)
 
 out="$(kubectl exec -n "${AGENTS_NS}" deploy/reporting-agent -- agent-client list)"
 if echo "${out}" | jq -e '.protocol == "2026-07-28" and (.tools | sort) == ["get_order", "list_orders", "whoami"]' >/dev/null; then

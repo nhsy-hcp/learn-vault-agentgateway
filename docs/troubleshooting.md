@@ -10,6 +10,10 @@
 | Vault login `service account name not authorized` | SA token used with another agent's Vault role | Use the role named after the ServiceAccount |
 | Vault login `permission denied` from the laptop | Token minted for the wrong audience | `kubectl create token … --audience vault` (the client does this) |
 | Vault calls fail after `task down` / `cluster:up` | Raft Vault is sealed after a restart | `task unseal:vault` |
+| Agent pods stay in `Init:0/1` | `vault-agent-init` cannot log in: Vault sealed, or `config:oidc` not run | `task unseal:vault` (or `task config:oidc`); `kubectl logs -n agents deploy/<agent> -c vault-agent-init` |
+| `verify` reports containers `agent` only, no `vault-agent` | The pod was created while the injector was down (its webhook ignores failures) | `task install:vault`, then `task deploy:agents` |
+| Pod log shows `"token_source": "vault"` | `/vault/secrets/jwt` missing or under 30 s left (e.g. the laptop slept); the CLI exchanged the SA token itself | None; the sidecar's next re-read fixes it (`kubectl logs -n agents deploy/<agent> -c vault-agent`) |
+| S2 fails with `exp - iat` 300, or S46 fails, on a lab built before the injector | Old `mcp-gateway` TTL, no injector or no sidecars | `task install:vault config:oidc deploy:agents` |
 | HTTP 406 from the gateway | Missing `Accept: application/json, text/event-stream` | Send both media types |
 | `-32020` header/body mismatch | `Mcp-Name` or `Mcp-Method` header differs from the JSON-RPC body | Let the SDK set the headers |
 | Port 8200 or 13000 already allocated | Another lab cluster is running | Stop it (`k3d cluster stop <name>`) |

@@ -1,6 +1,9 @@
+import base64
 import json
+import time
 
 import httpx
+import pytest
 
 from agent_client import mint as m
 from agent_client.client import _parse_args
@@ -38,6 +41,56 @@ def test_mint_exchanges_sa_token(monkeypatch):
         ("POST", "/v1/auth/kubernetes/login"),
         ("GET", "/v1/identity/oidc/token/mcp-gateway"),
     ]
+
+
+def _jwt(**claims):
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+    return f"header.{body}.signature"
+
+
+@pytest.fixture
+def sidecar(tmp_path, monkeypatch):
+    """A pod for reporting-agent whose sidecar wrote `content` to JWT_FILE; mint() is a stub."""
+    path = tmp_path / "jwt"
+    monkeypatch.setenv("JWT_FILE", str(path))
+    monkeypatch.setenv("AGENT", "reporting-agent")
+    monkeypatch.setattr(m, "mint", lambda agent, role="mcp-gateway": "fresh")
+
+    def write(content: str | None) -> None:
+        if content is not None:
+            path.write_text(content)
+
+    return write
+
+
+def test_agent_token_uses_sidecar_file(sidecar):
+    token = _jwt(agent="reporting-agent", exp=time.time() + 240)
+    sidecar(token + "\n")
+    assert m.agent_token("reporting-agent") == (token, "file")
+
+
+@pytest.mark.parametrize(
+    ("content", "agent", "role"),
+    [
+        (None, "reporting-agent", "mcp-gateway"),  # file not rendered yet
+        ("", "reporting-agent", "mcp-gateway"),  # empty
+        ("not-a-jwt", "reporting-agent", "mcp-gateway"),  # garbage
+        (_jwt(agent="reporting-agent"), "reporting-agent", "mcp-gateway"),  # no exp
+        (_jwt(exp=time.time() + 10), "reporting-agent", "mcp-gateway"),  # about to expire
+        (_jwt(exp=time.time() - 60), "reporting-agent", "mcp-gateway"),  # expired
+        (_jwt(exp=time.time() + 240), "orders-agent", "mcp-gateway"),  # not this pod's agent
+        (_jwt(exp=time.time() + 240), "reporting-agent", "other-service"),  # another role
+    ],
+)
+def test_agent_token_falls_back_to_exchange(sidecar, content, agent, role):
+    sidecar(content)
+    assert m.agent_token(agent, role) == ("fresh", "vault")
+
+
+def test_agent_token_without_jwt_file(monkeypatch):
+    monkeypatch.delenv("JWT_FILE", raising=False)
+    monkeypatch.setattr(m, "mint", lambda agent, role="mcp-gateway": "fresh")
+    assert m.agent_token("reporting-agent") == ("fresh", "vault")
 
 
 def test_parse_args():

@@ -59,7 +59,7 @@ def test_gateway_denial_is_a_permission_error():
 
 
 def test_main_reports_denial(monkeypatch, capsys):
-    monkeypatch.setattr(llm, "mint", lambda agent: "jwt")
+    monkeypatch.setattr(llm, "agent_token", lambda agent: ("jwt", "vault"))
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(403, text="authorization failed")

@@ -3,8 +3,18 @@
 global:
   tlsDisable: true
 
+# Vault Agent Injector: agent pods (templates/agent.yaml.tpl) get a sidecar that keeps their gateway JWT in
+# /vault/secrets/jwt. Agent image tag is set from the Taskfile, like the server's.
 injector:
-  enabled: false
+  enabled: true
+  agentImage:
+    repository: hashicorp/vault
+  # Small sidecars for a laptop lab (chart default: 250m/64Mi requests)
+  agentDefaults:
+    cpuLimit: ""
+    cpuRequest: "10m"
+    memLimit: "64Mi"
+    memRequest: "32Mi"
 
 csi:
   enabled: false

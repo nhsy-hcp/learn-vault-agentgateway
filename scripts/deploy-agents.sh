@@ -1,6 +1,6 @@
 #!/bin/bash
 # Deploy the agent ServiceAccounts, their egress NetworkPolicy and one pod per agent in vault/agents.txt
-# (namespace agents).
+# (namespace agents). The Vault Agent Injector adds each pod's sidecar (templates/agent.yaml.tpl).
 # Safe to re-run.
 #
 # Usage: scripts/deploy-agents.sh <agent-image>

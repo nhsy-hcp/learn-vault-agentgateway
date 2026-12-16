@@ -7,7 +7,7 @@ from agent_client import client as c
 
 def _run(monkeypatch, argv):
     seen = {}
-    monkeypatch.setattr(c, "mint", lambda agent: "jwt")
+    monkeypatch.setattr(c, "agent_token", lambda agent: ("jwt", "vault"))
 
     async def fake_list(token, mode, session, url=None):
         seen["list"] = url or c.gateway_url()

@@ -29,10 +29,16 @@ def log_event(event: str, **fields: Any) -> None:
         pass
 
 
-def log_token(token: str, **fields: Any) -> None:
-    """Log the role and expiry of a freshly minted JWT, never the token itself."""
+def log_token(token: str, source: str, **fields: Any) -> None:
+    """Log the role, expiry and source (sidecar "file" or "vault" exchange) of the JWT, never the token."""
     try:
         claims = decode_claims(token)
     except (ValueError, IndexError):
         claims = {}
-    log_event("token_exchanged", **fields, role=claims.get("role"), exp=claims.get("exp"))
+    log_event(
+        "token_exchanged",
+        **fields,
+        role=claims.get("role"),
+        exp=claims.get("exp"),
+        token_source=source,
+    )

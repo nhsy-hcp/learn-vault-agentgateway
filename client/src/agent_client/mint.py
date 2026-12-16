@@ -8,6 +8,9 @@
 
 No static credential is stored anywhere. Vault is reached at LAB_VAULT_ADDR
 (default http://127.0.0.1:8200; agent pods set the in-cluster address).
+
+In the agent pods a Vault Agent sidecar does steps 2-3 itself and keeps the mcp-gateway JWT in
+JWT_FILE; agent_token() uses that file and falls back to the exchange above.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -26,6 +30,9 @@ import httpx
 DEFAULT_VAULT_ADDR = "http://127.0.0.1:8200"
 AGENTS_NAMESPACE = "agents"
 SA_AUDIENCE = "vault"
+GATEWAY_ROLE = "mcp-gateway"
+# A sidecar-rendered JWT closer than this to its expiry is not used
+MIN_REMAINING_SECONDS = 30
 
 
 def vault_addr() -> str:
@@ -67,7 +74,33 @@ def login(client: httpx.Client, agent: str, sa_jwt: str) -> str:
     return resp.json()["auth"]["client_token"]
 
 
-def mint(agent: str, role: str = "mcp-gateway", client: httpx.Client | None = None) -> str:
+def token_from_file(agent: str, role: str = GATEWAY_ROLE) -> str | None:
+    """The sidecar's JWT from JWT_FILE, if it is this pod's agent and role and not about to expire."""
+    path = os.environ.get("JWT_FILE")
+    # The sidecar logs in as the pod's own ServiceAccount (AGENT) and renders the mcp-gateway role only
+    if not path or role != GATEWAY_ROLE or agent != os.environ.get("AGENT"):
+        return None
+    try:
+        token = Path(path).read_text().strip()
+        exp = decode_claims(token)["exp"]
+    except (OSError, ValueError, IndexError, KeyError, TypeError):
+        return None
+    if isinstance(exp, bool) or not isinstance(exp, int | float):
+        return None
+    if exp - time.time() < MIN_REMAINING_SECONDS:
+        return None
+    return token
+
+
+def agent_token(agent: str, role: str = GATEWAY_ROLE) -> tuple[str, str]:
+    """Return (JWT, source): the sidecar's file ("file") if usable, else a fresh exchange ("vault")."""
+    token = token_from_file(agent, role)
+    if token:
+        return token, "file"
+    return mint(agent, role), "vault"
+
+
+def mint(agent: str, role: str = GATEWAY_ROLE, client: httpx.Client | None = None) -> str:
     """Return a signed JWT for `agent` from Vault OIDC role `role`."""
     own = client is None
     client = client or httpx.Client(base_url=vault_addr(), timeout=10)

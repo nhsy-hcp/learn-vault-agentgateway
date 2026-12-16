@@ -8,7 +8,7 @@
 #   - an entity per agent whose metadata role=<operator|reader|llm|infra> drives gateway RBAC (managed here,
 #     not by anyone who can edit the ServiceAccount)
 #   - issuer pinned to the in-cluster Service URL (the chart sets api_addr to the pod IP)
-#   - RS256 key "agents"; roles mcp-gateway (aud mcp-gateway, 5 min), mcp-gateway-short (same aud,
+#   - RS256 key "agents"; roles mcp-gateway (aud mcp-gateway, 15 min), mcp-gateway-short (same aud,
 #     5 s) and other-service (wrong aud)
 #
 # Usage: scripts/config-oidc.sh
@@ -60,7 +60,7 @@ write_role() {
     client_id="$2" ttl="$3" template=- >/dev/null
   log "OIDC role $1 (aud=$2, ttl=$3)"
 }
-write_role mcp-gateway "${AUDIENCE}" 300
+write_role mcp-gateway "${AUDIENCE}" 900
 write_role mcp-gateway-short "${AUDIENCE}" 5
 write_role other-service other-service 300
 

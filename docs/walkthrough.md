@@ -4,8 +4,9 @@ Agent pods call two MCP servers through agentgateway, each on its own endpoint: 
 HashiCorp's Terraform MCP server (`/terraform/mcp`). Another agent calls Claude Haiku through the same gateway. agentgateway runs in **standalone mode**: configured by its own file (`k8s/gateway/config.yaml`), not by a
 Kubernetes controller, which is what turns on its full admin UI (models, costs, sessions, logs and the
 playgrounds). Neither the agents nor the server hold a static secret: each pod proves who it is with its projected
-Kubernetes ServiceAccount token, and Vault turns that into something short-lived. Agents get a 5-minute JWT for the
-gateway; the server gets a 10-minute PostgreSQL user. The Anthropic API key stays in the gateway.
+Kubernetes ServiceAccount token, and Vault turns that into something short-lived. Agents get a 15-minute JWT for the
+gateway, fetched and kept fresh by a Vault Agent sidecar in each pod; the server gets a 10-minute PostgreSQL user.
+The Anthropic API key stays in the gateway.
 
 ![Token flow](images/token-flow.png)
 
@@ -22,13 +23,13 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 | Step | Task | Result |
 | --- | --- | --- |
 | Cluster | `cluster:up` | k3d `agw-mcp-auth`; host ports 8200 (Vault) and 13000 (agentgateway: LLM, MCP and the admin UI), both on 127.0.0.1 |
-| Vault | `install` (= `install:vault`, `init:vault`, `unseal:vault`, `config:vault`) | Vault CE 2.2.1, single-node Raft, unsealed, audit to stdout |
+| Vault | `install` (= `install:vault`, `init:vault`, `unseal:vault`, `config:vault`) | Vault CE 2.2.1, single-node Raft, unsealed, audit to stdout; the Vault Agent Injector (`vault-agent-injector`) |
 | Identity | `config:oidc` | `auth/kubernetes`, one role and entity per agent, OIDC key `agents`, roles `mcp-gateway`, `mcp-gateway-short`, `other-service` |
 | Database | `install:postgres`, `config:db-secret` | Database `orders`, connection `orders` (root rotated), role `mcp-orders`, Kubernetes auth role `mcp-server` |
 | Server | `deploy:mcp-server` | Images built and imported; `orders-mcp/mcp-server` with its own ServiceAccount |
 | Terraform server | `deploy:terraform-mcp` | `terraform-mcp/terraform-mcp` (`hashicorp/terraform-mcp-server:1.4.1`, public registry tools, no credential) |
 | Gateway | `deploy:gateway` | `gateway/agentgateway` from `k8s/gateway/`: config, model price catalog, PVC, the UI login (`ui:password`) and the Anthropic key Secret (`config:anthropic`) |
-| Agents | `deploy:agents`, `verify` | `agents/orders-agent`, `agents/reporting-agent`, `agents/llm-agent` and `agents/infra-agent` pods |
+| Agents | `deploy:agents`, `verify` | `agents/orders-agent`, `agents/reporting-agent`, `agents/llm-agent` and `agents/infra-agent` pods, each with a Vault Agent sidecar |
 
 ## The identities
 
@@ -51,6 +52,30 @@ The JWT claims template:
 {"agent": {{identity.entity.name}}, "role": {{identity.entity.metadata.role}},
  "k8s_namespace": {{identity.entity.aliases.<k8s-accessor>.metadata.service_account_namespace}}}
 ```
+
+### How an agent pod gets its JWT
+
+The Vault Agent Injector adds two containers to each agent pod (annotations in `templates/agent.yaml.tpl`):
+`vault-agent-init` logs in with the pod's `aud=vault` projected token (`auth/kubernetes/role/<agent>`), writes the JWT
+from `identity/oidc/token/mcp-gateway` to `/vault/secrets/jwt` (an in-memory volume) and exits; the `vault-agent`
+sidecar then logs in itself, renews its Vault token until the 15-minute maximum, logs in again, and re-reads the JWT
+at each login and at least every 10 minutes. The JWT has no Vault lease, so Agent
+cannot tell when it expires: the interval (`template-static-secret-render-interval`, re-read after 8.5-9.5 minutes
+with jitter) keeps more than 5 minutes on the 15-minute token in the file.
+
+The CLIs (`agent-client`, `agent-llm`) read that file (`JWT_FILE`). If it is missing, belongs to another agent or has
+less than 30 s left, they exchange the SA token themselves as before (`client/src/agent_client/mint.py`); the pod log
+records which (`token_source`: `file` or `vault`). On the laptop, `task token` and the tokens the e2e tests mint
+themselves always come from that exchange, with `kubectl create token`.
+
+```bash
+kubectl logs -n agents deploy/orders-agent -c vault-agent   # login, renewals, one "rendered" line per re-read
+task agent AGENT=orders-agent -- call whoami
+task logs:agents                                            # token_exchanged ... "token_source": "file" (Ctrl-C)
+```
+
+A lab built before the sidecars needs `task install:vault config:oidc deploy:agents` (see
+[Troubleshooting](troubleshooting.md)).
 
 ## The gateway
 
@@ -180,14 +205,16 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
 
 - Gateway: `task logs:gateway` prints one JSON line per request with `agent`, `agent_role`, `session`,
   `mcp_method`, `mcp_tool` and `mcp_protocol`, and for LLM calls the `gen_ai.*` model and token fields and the cost.
-- Agents: `task logs:agents` prints one JSON line per step from the pods: `token_exchanged` (role, expiry) or
-  `token_exchange_failed`, then the outcome: `tools_listed`, `tool_called`, `tool_refused`, `tool_error` or
-  `call_failed` (e.g. gateway down) for MCP, `llm_replied`, `llm_refused` or `llm_unreachable` for Claude. Lines carry
-  the tool result or Claude's reply but never a token. This is the agent's own account; the gateway log is the one based on
-  the verified JWT.
+- Agents: `task logs:agents` prints one JSON line per step from the pods: `token_exchanged` (role, expiry,
+  `token_source`: the sidecar's `file` or a `vault` exchange) or `token_exchange_failed`, then the outcome:
+  `tools_listed`, `tool_called`, `tool_refused`, `tool_error` or `call_failed` (e.g. gateway down) for MCP,
+  `llm_replied`, `llm_refused` or `llm_unreachable` for Claude. Lines carry the tool result or Claude's reply but
+  never a token. This is the agent's own account; the gateway log is the one based on the verified JWT.
 - Admin UI: `task ui` (models, costs, sessions, logs, playgrounds, the live config under Raw Configuration).
 - Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
-- Vault: `task logs:vault` shows every Kubernetes login, token mint and database lease.
+- Vault: `task logs:vault` shows every Kubernetes login, token mint and database lease. Agent CLI calls add none
+  while the sidecar's JWT is fresh; each sidecar reads a new JWT at least every 9 minutes or so and logs in again
+  about every 13.
 - Database: `task db:users`.
 
 Run the agents yourself:
@@ -205,10 +232,10 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | # | Task | Shows |
 | --- | --- | --- |
 | 1, 3, 4 | `task demo:auth` | `401` without a token, with `aud=other-service`, or with a forged `role` claim |
-| 2, 6, 7 | `task demo:exchange` | The JWT carries `agent`, `role` and `k8s_namespace`; another agent's SA token or an API-server-audience token is refused by Vault |
+| 2, 6, 7, 46 | `task demo:exchange` | The JWT carries `agent`, `role` and `k8s_namespace`; another agent's SA token or an API-server-audience token is refused by Vault; the sidecar's JWT in `/vault/secrets/jwt` is accepted by the gateway and used by the CLI |
 | 5 | `task demo:expiry` | A 5 s token is refused once `exp` plus the gateway's 60 s clock skew has passed (about 1 min) |
 | 8 | `task demo:revoke` | A deleted pod's SA token can no longer log in to Vault |
-| 9-13, 17, 18 | `task demo:rbac` | Readers see three tools; `cancel_order` gives HTTP 400 / `-32602`; a spoofed `Mcp-Name` header is not executed; operators cancel and PostgreSQL records who; the same from inside the pods, which hold only the Vault-audience token |
+| 9-13, 17, 18 | `task demo:rbac` | Readers see three tools; `cancel_order` gives HTTP 400 / `-32602`; a spoofed `Mcp-Name` header is not executed; operators cancel and PostgreSQL records who; the same from inside the pods, which hold only the Vault-audience token and the JWT their sidecar renders from it |
 | 14 | `task demo:guardrail` | `list_orders` with `limit` over 50 returns `isError: true` for every role |
 | 15, 16 | `task demo:protocol` | The SDK settles on 2026-07-28; a legacy handshake client gets the same RBAC |
 | 19, 20 | `task demo:bypass` | Calling the server directly: `401` without a JWT, refused by NetworkPolicy from the agents namespace |
@@ -219,7 +246,7 @@ task agent AGENT=orders-agent -- call whoami                   # agent, role and
 | 33-36 | `task demo:gateway` | MCP calls show in the gateway log under their session with RBAC and guardrail; the UI needs its login, runs read-only and lists the Haiku model; an llm-agent run shows in analytics under its agent and session, with cost and its prompt; one port keeps UI and traffic apart (a JWT does not open the UI, the UI login does not open LLM or MCP, agent pods are refused by the UI, also through the NodePort, and cannot reach k3d's load balancer or the host port) |
 | 37-45 | `task demo:terraform` | `/mcp` gives the same tools, refusals and guardrail as `/orders/mcp`; `infra-agent` sees the 9 registry tools unprefixed and looks up a real provider version; readers see three lookups; each endpoint serves only its own server's tools; non-`hashicorp` providers are rejected; `401` without a JWT on every endpoint and no credential header reaches the Terraform server; agent pods cannot reach it directly; it negotiates MCP 2025-11-25 |
 
-`task test:e2e` runs all 45 (about 2.5 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
+`task test:e2e` runs all 46 (about 2.5 minutes); add `-- -m "not slow"` to skip scenario 5. `task test:all` adds the
 unit tests and `verify`.
 
 ## After a laptop restart
@@ -229,7 +256,9 @@ task cluster:up && task unseal:vault && task gateway:reload && task verify
 ```
 
 Vault keeps its data on the Raft volume. It always starts sealed; agents and the server cannot get credentials until
-it is unsealed, and the gateway restarts until it can load Vault's JWKS (`gateway:reload` restarts it at once).
+it is unsealed, and the gateway restarts until it can load Vault's JWKS (`gateway:reload` restarts it at once). The
+agent pods wait in `Init` until then: their in-memory JWT is gone, and `vault-agent-init` retries every 10 s at most.
+`verify` waits for them.
 
 ## Tear down
 

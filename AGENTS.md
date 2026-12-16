@@ -8,7 +8,8 @@ A local lab (learn-vault-agentgateway) showing agentgateway v1.7.0 enforcing JWT
 guardrail on MCP 2026-07-28 in front of two MCP servers: an orders server (`/orders/mcp`, copied on `/mcp` for the
 UI's MCP Playground) and HashiCorp's Terraform MCP server (`/terraform/mcp`, public registry tools only, no
 credential). Agent JWTs are minted by Vault identity OIDC in exchange for each pod's Kubernetes ServiceAccount
-token; the server's PostgreSQL user is a Vault dynamic credential fetched the same way. agentgateway runs in
+token, which a Vault Agent Injector sidecar in each agent pod exchanges; the server's PostgreSQL user is a Vault
+dynamic credential the server fetches with its own ServiceAccount token. agentgateway runs in
 standalone mode (namespace `gateway`, config file `k8s/gateway/config.yaml`, no Kubernetes controller or CRDs) on
 one port, 13000, for MCP, LLM (Claude Haiku, `role: llm` only) and its read-only admin UI (`task ui`). The
 walkthrough is `docs/walkthrough.md`.
@@ -24,8 +25,8 @@ walkthrough is `docs/walkthrough.md`.
 - Stage files by explicit path only, and never use `--no-verify`. Run `task lint` before every commit.
 - Commit messages follow Conventional Commits (`type: description`, lowercase).
 - No static credentials: no AppRole, API keys or long-lived tokens. Pods authenticate only with their
-  projected ServiceAccount token (aud `vault`): agents exchange it for a short-lived JWT, which the gateway passes
-  upstream; the MCP server exchanges it for a dynamic PostgreSQL user. Exceptions:
+  projected ServiceAccount token (aud `vault`): agents' Vault Agent sidecars exchange it for a short-lived JWT, which
+  the gateway passes upstream; the MCP server exchanges it for a dynamic PostgreSQL user. Exceptions:
   - the upstream provider key `ANTHROPIC_API_KEY`: in `.env` and the Secret `gateway/anthropic-api-key`
     (`scripts/anthropic-secret.sh`, sent on stdin), read only by the gateway. Agent pods must never hold it;
   - the admin UI login (`AGW_UI_PASSWORD` in `.env`, only its apr1 hash in the cluster). The gateway accepts
@@ -45,7 +46,7 @@ walkthrough is `docs/walkthrough.md`.
 | `scripts/` | Bash helpers invoked from the Taskfile |
 | `vault/` | Vault Helm values, policies, `agents.txt` (agent to gateway role), PostgreSQL manifest and bootstrap SQL |
 | `k8s/` | `gateway/` agentgateway (config, Deployment, PVC, Service, NetworkPolicy; `catalog/` its model price catalog), `mcp-server/` the orders server's NetworkPolicy (namespace `orders-mcp`), `terraform-mcp/` the Terraform MCP server (Deployment, Service, NetworkPolicy), `agents/` ServiceAccounts and the agents' egress NetworkPolicy |
-| `templates/` | MCP server and agent Deployments rendered with `envsubst` |
+| `templates/` | MCP server and agent Deployments rendered with `envsubst` (agents carry the Vault Agent Injector annotations) |
 | `app/`, `client/` | MCP server; agent CLIs (`agent-client` for MCP, `agent-llm` for Claude) with unit and e2e tests |
 | `docs/` | Walkthrough, troubleshooting, diagram sources (`docs/diagrams`) and rendered images |
 | `.github/workflows/ci.yml` | Lint and unit tests; e2e on k3d only when started manually (skipped under act). Doc-only pushes do not trigger CI. Tools come from `scripts/ci-install-tools.sh` |
@@ -60,7 +61,7 @@ walkthrough is `docs/walkthrough.md`.
 | `task down` | Stops the cluster, keeping its data; afterwards run `task cluster:up` and `task unseal:vault` |
 | `task lint` | Runs every pre-commit hook plus a full-history gitleaks scan |
 | `task test` | Runs the server and client unit tests (no cluster) |
-| `task test:e2e` | Runs the 45 e2e scenarios on the running lab (the live Haiku call is skipped without a key) |
+| `task test:e2e` | Runs the 46 e2e scenarios on the running lab (the live Haiku call is skipped without a key) |
 | `task config:anthropic` / `task llm` | Copy `ANTHROPIC_API_KEY` into the gateway's Secret (restarts it); ask Haiku from the `llm-agent` pod |
 | `task ui` / `task ui:password` | Open agentgateway's admin UI on localhost:13000/ui/ and copy its password; set or generate the login in `.env` |
 | `task test:all` | Unit tests, `verify` and `test:e2e` |

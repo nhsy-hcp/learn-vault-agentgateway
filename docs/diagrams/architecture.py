@@ -27,7 +27,7 @@ with diagram("architecture", direction="TB", nodesep="0.5", ranksep="0.6", dpi="
             agents = icon(
                 Pod,
                 "agent pods",
-                "orders, reporting, llm, infra\nroles operator, reader, llm, infra",
+                "orders, reporting, llm, infra\nroles operator, reader, llm, infra\nVault Agent sidecar each",
                 width=W,
             )
         with gateway_ns():

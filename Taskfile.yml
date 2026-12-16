@@ -185,7 +185,7 @@ tasks:
   # Vault
   # ==========================================================================
   install:vault:
-    desc: Helm install Vault CE (single-node Raft, NodePort 30820)
+    desc: Helm install Vault CE (single-node Raft, NodePort 30820) and the Vault Agent Injector
     preconditions: &k3d_context
       - sh: kubectl config current-context | grep -q '^k3d-{{.cluster_name}}$'
         msg: kubectl context is not k3d-{{.cluster_name}} - run task cluster:up
@@ -197,12 +197,16 @@ tasks:
         --values vault/vault-values.yaml
         --set server.image.repository={{.vault_image}}
         --set server.image.tag={{.vault_version_tag}}
+        --set injector.agentImage.repository={{.vault_image}}
+        --set injector.agentImage.tag={{.vault_version_tag}}
       - |
         for i in $(seq 1 30); do
           kubectl get pod vault-0 -n vault >/dev/null 2>&1 && break
           sleep 2
         done
       - kubectl wait --for=jsonpath='{.status.phase}'=Running pod/vault-0 -n vault --timeout=5m
+      # Agent pods need the webhook up when they are created (its failurePolicy is Ignore)
+      - kubectl rollout status deploy/vault-agent-injector -n vault --timeout=3m
 
   init:vault:
     desc: Initialise Vault once; writes vault-init.json
@@ -278,7 +282,7 @@ tasks:
       - scripts/deploy-terraform-mcp.sh
 
   deploy:agents:
-    desc: Deploy the agent ServiceAccounts and pods (ns agents, one per vault/agents.txt line incl. infra-agent); each holds only a projected SA token
+    desc: Deploy the agent ServiceAccounts and pods (ns agents, one per vault/agents.txt line incl. infra-agent); each holds only a projected SA token and the JWT its Vault Agent sidecar renders
     preconditions: *k3d_context
     cmds:
       - scripts/deploy-agents.sh {{.agent_image}}
@@ -331,7 +335,7 @@ tasks:
       - kubectl rollout status deploy/agentgateway -n gateway --timeout=3m
 
   verify:
-    desc: No-token requests get 401 on every MCP endpoint, the reporting-agent and infra-agent pods list their tools (one live registry call), the LLM route refuses a non-llm role, the UI needs its login
+    desc: No-token requests get 401 on every MCP endpoint, each agent pod has its Vault Agent sidecar and JWT, the reporting-agent and infra-agent pods list their tools (one live registry call), the LLM route refuses a non-llm role, the UI needs its login
     preconditions: *k3d_context
     cmds:
       - scripts/verify.sh
@@ -346,7 +350,7 @@ tasks:
         vars: {K: "test_auth or test_audience or forged"}
 
   demo:exchange:
-    desc: Scenarios 2, 6, 7 - SA token to Vault JWT claims; another agent's SA or the API audience is refused
+    desc: Scenarios 2, 6, 7, 46 - SA token to Vault JWT claims; another agent's SA or the API audience is refused; the pod's sidecar-rendered JWT
     cmds:
       - task: demo:run
         vars: {K: "exchange"}
