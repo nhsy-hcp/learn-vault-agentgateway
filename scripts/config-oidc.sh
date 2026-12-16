@@ -4,7 +4,8 @@
 #
 #   - Kubernetes auth at auth/kubernetes/: Vault reviews pod tokens with its own (auto-rotated) pod
 #     token, allowed by the chart's auth-delegator binding; login tokens must have aud=vault
-#   - one role per agent bound to ServiceAccount agents/<agent>; alias name = "agents/<agent>"
+#   - one role per agent bound to ServiceAccount agents/<agent> (1-hour login tokens, which the pods' Vault Agent
+#     sidecars hold); alias name = "agents/<agent>"
 #   - an entity per agent whose metadata role=<operator|reader|llm|infra> drives gateway RBAC (managed here,
 #     not by anyone who can edit the ServiceAccount)
 #   - issuer pinned to the in-cluster Service URL (the chart sets api_addr to the pod IP)
@@ -69,7 +70,7 @@ grep -v '^#' "${AGENTS_FILE}" | while read -r agent role; do
   vault_cmd write "auth/kubernetes/role/${agent}" \
     bound_service_account_names="${agent}" bound_service_account_namespaces="${AGENTS_NS}" \
     audience=vault alias_name_source=serviceaccount_name \
-    token_policies=mcp-agent token_ttl=10m token_max_ttl=15m >/dev/null
+    token_policies=mcp-agent token_ttl=1h token_max_ttl=1h >/dev/null
 
   vault_cmd write "identity/entity/name/${agent}" metadata="role=${role}" >/dev/null
   entity_id="$(vault_cmd read -field=id "identity/entity/name/${agent}")"

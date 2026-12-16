@@ -24,7 +24,7 @@ A fresh run takes about 6 minutes. `task all` stops at the first failing step. R
 | --- | --- | --- |
 | Cluster | `cluster:up` | k3d `agw-mcp-auth`; host ports 8200 (Vault) and 13000 (agentgateway: LLM, MCP and the admin UI), both on 127.0.0.1 |
 | Vault | `install` (= `install:vault`, `init:vault`, `unseal:vault`, `config:vault`) | Vault CE 2.2.1, single-node Raft, unsealed, audit to stdout; the Vault Agent Injector (`vault-agent-injector`) |
-| Identity | `config:oidc` | `auth/kubernetes`, one role and entity per agent, OIDC key `agents`, roles `mcp-gateway`, `mcp-gateway-short`, `other-service` |
+| Identity | `config:oidc` | `auth/kubernetes`, one role (1-hour login tokens) and entity per agent, OIDC key `agents`, roles `mcp-gateway`, `mcp-gateway-short`, `other-service` |
 | Database | `install:postgres`, `config:db-secret` | Database `orders`, connection `orders` (root rotated), role `mcp-orders`, Kubernetes auth role `mcp-server` |
 | Server | `deploy:mcp-server` | Images built and imported; `orders-mcp/mcp-server` with its own ServiceAccount |
 | Terraform server | `deploy:terraform-mcp` | `terraform-mcp/terraform-mcp` (`hashicorp/terraform-mcp-server:1.4.1`, public registry tools, no credential) |
@@ -58,10 +58,11 @@ The JWT claims template:
 The Vault Agent Injector adds two containers to each agent pod (annotations in `templates/agent.yaml.tpl`):
 `vault-agent-init` logs in with the pod's `aud=vault` projected token (`auth/kubernetes/role/<agent>`), writes the JWT
 from `identity/oidc/token/mcp-gateway` to `/vault/secrets/jwt` (an in-memory volume) and exits; the `vault-agent`
-sidecar then logs in itself, renews its Vault token until the 15-minute maximum, logs in again, and re-reads the JWT
-at each login and at least every 10 minutes. The JWT has no Vault lease, so Agent
-cannot tell when it expires: the interval (`template-static-secret-render-interval`, re-read after 8.5-9.5 minutes
-with jitter) keeps more than 5 minutes on the 15-minute token in the file.
+sidecar then logs in itself and gets a 1-hour Vault token (policy `mcp-agent`), which it cannot extend past the hour:
+it renews it once after about 40 minutes and logs in again after about 50-55. It re-reads the JWT at each login and at
+least every 10 minutes. The JWT has no Vault lease, so Agent cannot tell when it expires: the interval
+(`template-static-secret-render-interval`, re-read after 8.5-9.5 minutes with jitter) keeps more than 5 minutes on the
+15-minute token in the file.
 
 The CLIs (`agent-client`, `agent-llm`) read that file (`JWT_FILE`). If it is missing, belongs to another agent or has
 less than 30 s left, they exchange the SA token themselves as before (`client/src/agent_client/mint.py`); the pod log
@@ -69,7 +70,7 @@ records which (`token_source`: `file` or `vault`). On the laptop, `task token` a
 themselves always come from that exchange, with `kubectl create token`.
 
 ```bash
-kubectl logs -n agents deploy/orders-agent -c vault-agent   # login, renewals, one "rendered" line per re-read
+kubectl logs -n agents deploy/orders-agent -c vault-agent   # hourly login, renewal, one "rendered" line per re-read
 task agent AGENT=orders-agent -- call whoami
 task logs:agents                                            # token_exchanged ... "token_source": "file" (Ctrl-C)
 ```
@@ -214,7 +215,7 @@ A client pinned to the 2025-11-25 handshake still works, under the same policies
 - Server: `task logs` shows `authorised agent=… role=…`, `creds_acquired user=v-…` and `db_login_failed`.
 - Vault: `task logs:vault` shows every Kubernetes login, token mint and database lease. Agent CLI calls add none
   while the sidecar's JWT is fresh; each sidecar reads a new JWT at least every 9 minutes or so and logs in again
-  about every 13.
+  about once an hour.
 - Database: `task db:users`.
 
 Run the agents yourself:

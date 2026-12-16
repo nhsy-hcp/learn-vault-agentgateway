@@ -32,6 +32,7 @@ PHASES = [
             ("call", "side", "vault", "POST auth/kubernetes/login (role = agent)"),
             ("call", "vault", "k8s", "TokenReview"),
             ("reply", "k8s", "vault", "valid, agents/<sa>, pod alive"),
+            ("reply", "vault", "side", "Vault token, policy mcp-agent, 1 h"),
             ("call", "side", "vault", "GET identity/oidc/token/mcp-gateway"),
             ("note", "vault", "Entity metadata role\n+ alias namespace"),
             ("reply", "vault", "side", "JWT: agent, role, aud mcp-gateway, 15 min"),
