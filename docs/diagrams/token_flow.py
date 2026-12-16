@@ -36,7 +36,12 @@ PHASES = [
             ("call", "side", "vault", "GET identity/oidc/token/mcp-gateway"),
             ("note", "vault", "Entity metadata role\n+ alias namespace"),
             ("reply", "vault", "side", "JWT: agent, role, aud mcp-gateway, 15 min"),
-            ("reply", "side", "app", "/vault/secrets/jwt (re-read every 10 min)"),
+            (
+                "reply",
+                "side",
+                "app",
+                "/vault/secrets/jwt (refreshed at least every 10 min)",
+            ),
         ],
     ),
     (
